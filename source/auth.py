@@ -1,10 +1,12 @@
-import base64, os
+import base64
+import os
 
 from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
 
 SALT_BYTES = 16
+
 
 class Encrypter:
     def __init__(self, n=2**18, r=8, p=1):
@@ -27,4 +29,3 @@ class Encrypter:
         salt, ciphertext = raw[:SALT_BYTES], raw[SALT_BYTES:]
         key = self._generate_key(passkey, salt)
         return Fernet(key).decrypt(ciphertext).decode("utf-8")
-
