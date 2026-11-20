@@ -1,21 +1,24 @@
-import logging, json
+import logging
+import json
 import db
 from pathlib import Path
 from string import Template
 
 VIEWS_DIR = Path(__file__).parent / "views"
 
+
 def _escape(value):
     return json.dumps(str(value))[1:-1]
 
+
 logger = logging.getLogger(__name__)
+
 
 class RenderTemplate:
 
     def __init__(self, client):
         self.client = client
         self._cache = {}
-
 
     def _render_view(self, view, user_id):
         logger.debug(f"Rendering view for {user_id}: {view}")
@@ -43,11 +46,10 @@ class RenderTemplate:
 
         return json.loads(raw)
 
-
-
     def render_home_tab(self, user_id):
         if db.methods.get_user(user_id):
-            view = self._get_view("home", "onboarding") #should be replaced with dashboard when that's created
+            # should be replaced with dashboard when that's created
+            view = self._get_view("home", "onboarding")
         else:
             view = self._get_view("home", "onboarding")
 

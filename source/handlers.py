@@ -2,6 +2,7 @@ import time
 from views import logger
 from slack_sdk.errors import SlackApiError
 
+
 class MessageHandler:
 
     def purge_message(self, user_app, message_ts, channel, thread_ts=None):
@@ -18,4 +19,3 @@ class MessageHandler:
                 self.purge_message(user_app, message_ts, channel, thread_ts)
             else:
                 logger.error(f"Error purging message: {e}")
-
