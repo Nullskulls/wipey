@@ -6,23 +6,13 @@ from slack_bolt.adapter.socket_mode import SocketModeHandler
 from dotenv import load_dotenv
 from views import RenderTemplate
 from auth import Encrypter
+from handlers import MessageHandler
 
 load_dotenv()
 
 SLACK_APP_TOKEN = os.environ.get("SLACK_APP_TOKEN")
 SLACK_BOT_TOKEN = os.environ.get("SLACK_BOT_TOKEN")
 SLACK_SIGNING_SECRET = os.environ.get("SLACK_SIGNING_SECRET")
-# USER_SCOPES = ["channels:history", "groups:history", "im:history", "mpim:history", "chat:write"] if not (set_scopes:= os.environ.get("USER_SCOPES")) else set_scopes.split(',')
-# CLIENT_SECRET = os.environ.get("CLIENT_SECRET")
-# CLIENT_ID = os.environ.get("CLIENT_ID")
-
-# for a later day
-
-# oauth_settings = OAuthSettings(
-#     client_id=CLIENT_ID,
-#     client_secret=CLIENT_SECRET,
-#     scopes=USER_SCOPES,
-# )
 
 app = App(
     token=SLACK_BOT_TOKEN,
@@ -33,9 +23,12 @@ render_template = RenderTemplate(app.client)
 
 encrypter = Encrypter()
 
+handler = MessageHandler()
+
 @app.command("/wipey")
 def wipe_command(ack):
     ack()
+    handler.purge_message(app.client, channel="C0BVAS09ZUZ", message_ts="179647674.8420279", thread_ts=None)
 
 @app.event("app_home_opened")
 def home_tab(event):
@@ -56,9 +49,13 @@ def handle_submit(ack, body):
     )
 
     if db.methods.get_user(user_id):
+       print("user already exists")
        return
 
-    db.methods.add_user(slack_user_id=user_id, encrypted_token=encrypter.encrypt_token(passkey=passkey, token=token), is_admin=False)
+    try:
+        db.methods.add_user(slack_user_id=user_id, encrypted_token=encrypter.encrypt_token(passkey=passkey, token=token), is_admin=False)
+    except Exception as e:
+        print(e)
 
 if __name__ == "__main__":
     socket_mode_handler = SocketModeHandler(app=app, app_token=SLACK_APP_TOKEN)

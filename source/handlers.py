@@ -6,7 +6,7 @@ class MessageHandler:
 
     def purge_message(self, user_app, message_ts, channel, thread_ts=None):
         try:
-            user_app.chat.delete(
+            user_app.chat_delete(
                 channel=channel,
                 ts=message_ts,
                 thread_ts=thread_ts
