@@ -61,6 +61,12 @@ class DatabaseMethods:
         self.session.delete(user)
         self.session.commit()
 
+    def get_current_user(self, slack_user_id):
+        if not (user:= self.get_user(slack_user_id)):
+            raise ValueError(f"User with Slack ID: {slack_user_id} not found")
+
+        return user
+
 
 SessionLocal = sessionmaker(bind=engine)
 methods = DatabaseMethods(session=SessionLocal())

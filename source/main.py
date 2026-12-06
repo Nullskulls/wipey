@@ -3,6 +3,7 @@ import db
 from slack_bolt import App
 # from slack_bolt.oauth.oauth_settings import OAuthSettings
 from slack_bolt.adapter.socket_mode import SocketModeHandler
+from slack_sdk import WebClient
 from dotenv import load_dotenv
 from views import RenderTemplate
 from auth import Encrypter
@@ -26,9 +27,28 @@ encrypter = Encrypter()
 handler = MessageHandler()
 
 @app.command("/wipey")
-def wipe_command(ack):
+def wipe_command(ack, body, respond):
     ack()
-    handler.purge_message(app.client, channel="C0BVAS09ZUZ", message_ts="179647674.8420279", thread_ts=None)
+
+    user_id = body["user_id"]
+    passkey = body["text"].strip()
+
+    row = db.methods.get_user(user_id)
+    if not row:
+        respond("User does not exist")
+        return
+
+    try:
+        token = encrypter.decrypt_token(passkey=passkey, encrypted_token=row.encrypted_token)
+    except Exception:
+        respond("wrong passkey")
+        return
+    print(token[:5])
+
+    user_client = WebClient(token=token)
+
+    ok = handler.purge_message(user_client, channel="D09916ZAFD1", message_ts="1796482618.573479", thread_ts=None)
+    print("deleted" if ok else "failed")
 
 @app.event("app_home_opened")
 def home_tab(event):
