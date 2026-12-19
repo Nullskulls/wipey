@@ -29,7 +29,11 @@
       },
       "label": {
         "type": "plain_text",
-        "text": "Encryption Key"
+        "text": "Passkey"
+      },
+      "hint": {
+        "type": "plain_text",
+        "text": "Your token is stored encrypted with this passkey. Wipey keeps the passkey in memory only, so you'll enter it again after Wipey restarts."
       }
     },
     {

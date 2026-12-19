@@ -5,11 +5,19 @@
       "type": "section",
       "text": {
         "type": "mrkdwn",
-        "text": "Wipey Dashboard"
+        "text": "*Wipey Dashboard*\nWipey is unlocked. Run `/wipey help` in any conversation to see how to delete your messages."
+      }
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": "*Replace your token*\nSubmit a new token and passkey if your old token stopped working."
       }
     },
     {
       "type": "input",
+      "block_id": "token_input",
       "element": {
         "type": "plain_text_input",
         "action_id": "plain_text_input-action"
@@ -18,6 +26,32 @@
         "type": "plain_text",
         "text": "App Token"
       }
+    },
+    {
+      "type": "input",
+      "block_id": "encryption_key_input",
+      "element": {
+          "type": "plain_text_input",
+          "action_id": "encryption-action"
+      },
+      "label": {
+        "type": "plain_text",
+        "text": "Passkey"
+      }
+    },
+    {
+      "type": "actions",
+      "elements": [
+        {
+          "type": "button",
+          "text": {
+            "type": "plain_text",
+            "text": "Replace Token"
+          },
+          "value": "submit_token",
+          "action_id": "submit_token"
+        }
+      ]
     },
     {
       "type": "section",

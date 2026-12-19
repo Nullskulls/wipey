@@ -1,0 +1,36 @@
+{
+  "text": "$description",
+  "blocks": [
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": "$description"
+      }
+    },
+    {
+      "type": "actions",
+      "elements": [
+        {
+          "type": "button",
+          "style": "danger",
+          "text": {
+            "type": "plain_text",
+            "text": "Confirm"
+          },
+          "value": "$target",
+          "action_id": "wipe_confirm"
+        },
+        {
+          "type": "button",
+          "text": {
+            "type": "plain_text",
+            "text": "Cancel"
+          },
+          "value": "wipe_cancel",
+          "action_id": "wipe_cancel"
+        }
+      ]
+    }
+  ]
+}

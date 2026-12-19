@@ -1,0 +1,38 @@
+{
+  "type": "home",
+  "blocks": [
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": "Wipey restarted and no longer has your passkey. Enter it to unlock your saved token."
+      }
+    },
+    {
+      "type": "input",
+      "block_id": "passkey_input",
+      "element": {
+        "type": "plain_text_input",
+        "action_id": "passkey-action"
+      },
+      "label": {
+        "type": "plain_text",
+        "text": "Passkey"
+      }
+    },
+    {
+      "type": "actions",
+      "elements": [
+        {
+          "type": "button",
+          "text": {
+            "type": "plain_text",
+            "text": "Unlock"
+          },
+          "value": "submit_passkey",
+          "action_id": "submit_passkey"
+        }
+      ]
+    }
+  ]
+}

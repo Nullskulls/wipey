@@ -1,0 +1,45 @@
+{
+  "text": "$status",
+  "blocks": [
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": "$status"
+      }
+    },
+    {
+      "type": "context",
+      "elements": [
+        {
+          "type": "mrkdwn",
+          "text": "Slack lets Wipey update this message only a few times. Press Refresh for the latest count."
+        }
+      ]
+    },
+    {
+      "type": "actions",
+      "elements": [
+        {
+          "type": "button",
+          "style": "danger",
+          "text": {
+            "type": "plain_text",
+            "text": "Stop"
+          },
+          "value": "wipe_stop",
+          "action_id": "wipe_stop"
+        },
+        {
+          "type": "button",
+          "text": {
+            "type": "plain_text",
+            "text": "Refresh"
+          },
+          "value": "wipe_refresh",
+          "action_id": "wipe_refresh"
+        }
+      ]
+    }
+  ]
+}
