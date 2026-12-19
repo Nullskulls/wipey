@@ -1,11 +1,20 @@
 import os
 import tempfile
+import threading
+import time
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
+import pytest
 from slack_sdk.errors import SlackApiError
 from slack_sdk.web import SlackResponse
 from sqlalchemy import event
 from sqlalchemy.pool import Pool
+
+import handlers
+import jobs
+from auth import Encrypter
 
 # db.py and main.py read these when they are imported, so they are set
 # here, before any test imports them. Nothing reaches a real database or
@@ -83,3 +92,195 @@ class FakeSlack:
             "response_metadata": {
                 "next_cursor": str(end) if end < len(messages) else ""},
         }
+
+
+# Bolt's App calls auth.test when main.py is imported, and its
+# authorization middleware reuses the response for every request.
+BOT_AUTH = SlackResponse(
+    client=None,
+    http_verb="POST",
+    api_url="https://slack.com/api/auth.test",
+    req_args={},
+    data={"ok": True, "user_id": "UBOT", "bot_id": "BBOT", "team_id": "T1"},
+    headers={},
+    status_code=200)
+
+with mock.patch("slack_sdk.WebClient.auth_test", return_value=BOT_AUTH):
+    import db
+    import main
+
+USER = "UCMD"
+OWNER = "UOWNER"
+TOKEN = "xoxp-secret-token"
+PASSKEY = "correct horse"
+CLICK = "https://hooks.slack.com/click"
+
+
+class Recorder:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, text=None, **kwargs):
+        self.calls.append({"text": text, **kwargs})
+
+    @property
+    def last(self):
+        return self.calls[-1]
+
+
+@pytest.fixture
+def wipey(monkeypatch):
+    slack = FakeSlack(OWNER, history=[
+        msg("100.000005", OWNER),
+        msg("100.000004", "USOMEONE"),
+        msg("100.000003", OWNER),
+        msg("100.000002", USER),
+        msg("100.000001", OWNER),
+    ])
+    posts = []
+    views = []
+    # URL -> (HTTP status, body) Slack answers posts to it with.
+    answers = {}
+    # URL -> event a final (text-only) post to it waits for.
+    gates = {}
+
+    class Webhook:
+        def __init__(self, url):
+            self.url = url
+
+        def send(self, **message):
+            if self.url in gates and "blocks" not in message:
+                assert gates[self.url].wait(5)
+            posts.append((self.url, message))
+            status, body = answers.get(self.url, (200, "ok"))
+            return SimpleNamespace(status_code=status, body=body)
+
+    monkeypatch.setattr(main, "encrypter", Encrypter(n=2**4))
+    monkeypatch.setattr(main, "WebClient", lambda token: slack)
+    monkeypatch.setattr(jobs, "WebClient", lambda token: slack)
+    monkeypatch.setattr(jobs, "WebhookClient", Webhook)
+    monkeypatch.setattr(handlers, "DELETE_INTERVAL", 0)
+    monkeypatch.setattr(
+        main.render_template.client, "views_publish",
+        lambda user_id, view: views.append(view))
+    real_run = main.wipes._run
+
+    def run_and_record(job, *args):
+        try:
+            real_run(job, *args)
+        finally:
+            finished.add(job.id)
+
+    monkeypatch.setattr(main.wipes, "_run", run_and_record)
+    finished.clear()
+    main.passkeys.clear()
+    main.wipes._confirmations.clear()
+    main.wipes._jobs.clear()
+    main.wipes._last_results.clear()
+    if db.methods.get_user(USER):
+        db.methods.delete_user(USER)
+
+    yield SimpleNamespace(
+        slack=slack, posts=posts, views=views, answers=answers,
+        gates=gates)
+
+    # Let a blocked worker finish before the next test resets state.
+    for job in list(main.wipes._jobs.values()):
+        job.stop.set()
+        if job.id != "running":
+            _finish(job)
+
+
+# IDs of jobs whose worker thread has returned.
+finished = set()
+
+
+def _finish(job=None):
+    job = job or main.wipes._jobs[USER]
+    deadline = time.monotonic() + 5
+    while job.id not in finished:
+        assert time.monotonic() < deadline, "wipe didn't finish"
+        time.sleep(0.01)
+    return job.result
+
+
+def _blocks(view):
+    return {block.get("block_id") for block in view["blocks"]}
+
+
+def _texts(view):
+    return " ".join(
+        block["text"]["text"] for block in view["blocks"]
+        if block["type"] == "section")
+
+
+def _sign_up(token=TOKEN, passkey=PASSKEY):
+    main.handle_submit(ack=lambda: None, body={
+        "user": {"id": USER},
+        "view": {"state": {"values": {
+            "token_input": {"plain_text_input-action": {"value": token}},
+            "encryption_key_input": {
+                "encryption-action": {"value": passkey}},
+        }}},
+    })
+
+
+def _enter_passkey(passkey):
+    main.handle_passkey(ack=lambda: None, body={
+        "user": {"id": USER},
+        "view": {"state": {"values": {
+            "passkey_input": {"passkey-action": {"value": passkey}},
+        }}},
+    })
+
+
+def _command(text):
+    respond = Recorder()
+    main.wipe_command(
+        ack=lambda: None,
+        command={"user_id": USER, "channel_id": "CHERE", "text": text},
+        respond=respond)
+    return respond
+
+
+def _click(action, value, url=CLICK):
+    body = {
+        "user": {"id": USER},
+        "response_url": url,
+        "actions": [{"value": value}],
+    }
+    respond = Recorder()
+    listener = {
+        "confirm": main.confirm_wipe,
+        "cancel": main.cancel_wipe,
+        "stop": main.stop_wipe,
+        "refresh": main.refresh_wipe,
+    }[action]
+    listener(ack=lambda: None, body=body, respond=respond)
+    return respond
+
+
+def _confirmation(respond):
+    actions = respond.last["blocks"][1]["elements"]
+    return next(
+        a["value"] for a in actions if a["action_id"] == "wipe_confirm")
+
+
+def _start(text="all"):
+    _click("confirm", _confirmation(_command(text)))
+    return main.wipes._jobs[USER]
+
+
+def _block_deletes(slack):
+    """Holds the worker inside its first delete until released."""
+    started = threading.Event()
+    release = threading.Event()
+    real_delete = slack.chat_delete
+
+    def blocking_delete(channel, ts):
+        started.set()
+        assert release.wait(5)
+        return real_delete(channel=channel, ts=ts)
+
+    slack.chat_delete = blocking_delete
+    return started, release
