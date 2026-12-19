@@ -63,12 +63,16 @@ def wipey(monkeypatch):
     views = []
     # URL -> (HTTP status, body) Slack answers posts to it with.
     answers = {}
+    # URL -> event a final (text-only) post to it waits for.
+    gates = {}
 
     class Webhook:
         def __init__(self, url):
             self.url = url
 
         def send(self, **message):
+            if self.url in gates and "blocks" not in message:
+                assert gates[self.url].wait(5)
             posts.append((self.url, message))
             status, body = answers.get(self.url, (200, "ok"))
             return SimpleNamespace(status_code=status, body=body)
@@ -93,11 +97,13 @@ def wipey(monkeypatch):
     main.passkeys.clear()
     main.confirmations.clear()
     main.jobs.clear()
+    main.last_results.clear()
     if db.methods.get_user(USER):
         db.methods.delete_user(USER)
 
     yield SimpleNamespace(
-        slack=slack, posts=posts, views=views, answers=answers)
+        slack=slack, posts=posts, views=views, answers=answers,
+        gates=gates)
 
     # Let a blocked worker finish before the next test resets state.
     for job in list(main.jobs.values()):
@@ -456,9 +462,68 @@ def test_a_refused_result_goes_to_the_home_tab(wipey, caplog):
 
     assert "*Last wipe:* Deleted 3 of 3 messages." in _texts(
         wipey.views[-1])
-    assert "Error updating wipe message: 404 expired_url" in caplog.text
+    assert "Error updating wipe message: 404" in caplog.text
     main.home_tab(event={"user": USER})
     assert "*Last wipe:*" in _texts(wipey.views[-1])
+
+
+def test_webhook_errors_log_only_the_status(wipey, caplog):
+    _sign_up()
+    wipey.answers[CLICK] = (502, f"upstream failed for {USER}")
+
+    _start()
+    _finish()
+
+    assert "Error updating wipe message: 502" in caplog.text
+    assert USER not in caplog.text
+
+
+def test_a_new_wipe_does_not_hide_an_undelivered_result(wipey):
+    _sign_up()
+    old_url = "https://hooks.slack.com/old"
+    wipey.answers[old_url] = (502, "bad gateway")
+    wipey.gates[old_url] = threading.Event()
+    _click("confirm", _confirmation(_command("1")), url=old_url)
+    old = main.jobs[USER]
+    deadline = time.monotonic() + 5
+    while old.result is None:
+        assert time.monotonic() < deadline, "old wipe didn't end"
+        time.sleep(0.01)
+    started, release = _block_deletes(wipey.slack)
+    current = _start("1")
+    assert started.wait(5)
+
+    wipey.gates[old_url].set()
+    _finish(old)
+
+    assert "*Last wipe:* Deleted 1 of 1 messages." in _texts(
+        wipey.views[-1])
+    release.set()
+    _finish(current)
+
+
+def test_a_wipe_that_cannot_start_is_finished_and_reported(
+        wipey, monkeypatch):
+    _sign_up()
+
+    class Unstartable:
+        def __init__(self, **kwargs):
+            pass
+
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(main, "threading", SimpleNamespace(
+        Thread=Unstartable, Event=threading.Event, Lock=threading.Lock))
+
+    _start()
+
+    job = main.jobs[USER]
+    assert job.result.startswith("Wipey couldn't start the wipe")
+    assert wipey.posts[-1][1]["text"] == job.result
+    assert not main._running(USER)
+    assert wipey.slack.deleted == []
+    finished.add(job.id)  # No worker ran, so teardown has none to wait for.
 
 
 def test_an_expired_url_is_not_used(wipey, monkeypatch):

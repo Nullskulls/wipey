@@ -83,6 +83,9 @@ passkeys = {}
 confirmations = {}
 # Slack user ID -> that user's latest WipeJob.
 jobs = {}
+# Slack user ID -> result of that user's last finished wipe, kept apart
+# from jobs so a new wipe doesn't hide it from the Home tab.
+last_results = {}
 jobs_lock = threading.Lock()
 
 # Slack user ID -> lock that keeps the stored token and the cached
@@ -131,6 +134,7 @@ class WipeJob:
             self.report()
 
     def finish(self, result):
+        last_results[self.user_id] = result
         self.result = result
         self.report()
 
@@ -156,12 +160,12 @@ class WipeJob:
                     if not delivered:
                         logger.error(
                             "Error updating wipe message: "
-                            f"{resp.status_code} {resp.body[:40]}")
+                            f"{resp.status_code}")
                 except Exception as e:
                     logger.error(
                         f"Error updating wipe message: {type(e).__name__}")
 
-        # The Home tab shows the last result, so it never gets lost.
+        # Without a working response_url, this result goes to the Home tab.
         if final and not delivered:
             try:
                 _render_home(self.user_id)
@@ -264,8 +268,8 @@ def _run_wipe(job, user_id, target):
 
 
 def _render_home(user_id, status=None):
-    if status is None and (job := jobs.get(user_id)) and job.result:
-        status = f"*Last wipe:* {job.result}"
+    if status is None and (result := last_results.get(user_id)):
+        status = f"*Last wipe:* {result}"
     render_template.render_home_tab(
         user_id=user_id,
         unlocked=user_id in passkeys,
@@ -343,9 +347,14 @@ def confirm_wipe(ack, body, respond):
         return
 
     # Off the listener thread, so a long wipe doesn't hold up other users.
-    threading.Thread(
-        target=_run_wipe, args=(job, user_id, pending[1]),
-        daemon=True).start()
+    try:
+        threading.Thread(
+            target=_run_wipe, args=(job, user_id, pending[1]),
+            daemon=True).start()
+    except Exception as e:
+        logger.error(f"Error starting wipe: {type(e).__name__}")
+        job.finish("Wipey couldn't start the wipe, so nothing was "
+                   "deleted. Run /wipey to try again.")
 
 
 @app.action("wipe_cancel")
