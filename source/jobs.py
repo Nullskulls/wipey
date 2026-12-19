@@ -30,7 +30,7 @@ RESPONSE_URL_LIFETIME = 29 * 60
 logger = logging.getLogger(__name__)
 
 
-class WipeJob:
+class _WipeJob:
     """One user's wipe, reported in the message that confirmed it."""
 
     def __init__(self, job_id, user_id, response_url):
@@ -63,14 +63,14 @@ class WipeJobs:
     """
 
     def __init__(self, get_token, render_progress, render_home):
-        self.get_token = get_token
-        self.render_progress = render_progress
-        self.render_home = render_home
-        self.message_handler = MessageHandler()
+        self._get_token = get_token
+        self._render_progress = render_progress
+        self._render_home = render_home
+        self._message_handler = MessageHandler()
         # Slack user ID -> (confirmation ID, target) of the user's latest
         # unanswered /wipey. Confirm and Cancel each use it up.
         self._confirmations = {}
-        # Slack user ID -> that user's latest WipeJob.
+        # Slack user ID -> that user's latest _WipeJob.
         self._jobs = {}
         # Slack user ID -> result of that user's last finished wipe, kept
         # apart from _jobs so a new wipe doesn't hide it from the Home tab.
@@ -101,7 +101,7 @@ class WipeJobs:
             if self.running(user_id):
                 return "You already have a wipe running."
             del self._confirmations[user_id]
-            job = self._jobs[user_id] = WipeJob(
+            job = self._jobs[user_id] = _WipeJob(
                 confirm_id, user_id, response_url)
 
         # Off the listener thread, so a long wipe doesn't hold up other
@@ -164,14 +164,14 @@ class WipeJobs:
 
     def _wipe(self, job, user_id, target):
         self._report(job)
-        if not (token := self.get_token(user_id)):
+        if not (token := self._get_token(user_id)):
             return NO_PASSKEY
 
         user_app = WebClient(token=token)
         # The token may belong to someone else, so wipe its owner's
         # messages.
         owner_id = user_app.auth_test()["user_id"]
-        timestamps, job.skipped = self.message_handler.fetch_messages(
+        timestamps, job.skipped = self._message_handler.fetch_messages(
             user_app, target, owner_id, job.stop)
         if job.stop.is_set():
             return "Stopped. Nothing was deleted."
@@ -182,7 +182,7 @@ class WipeJobs:
         job.milestones = ({job.total // 3, 2 * job.total // 3}
                           - {0, job.total})
         self._report(job)
-        self.message_handler.wipe(
+        self._message_handler.wipe(
             user_app, target["channel"], timestamps, job.stop,
             lambda deleted, failed: self._progress(job, deleted, failed))
         return _summary(job)
@@ -207,7 +207,7 @@ class WipeJobs:
             if final:
                 message = {"text": job.result}
             else:
-                message = self.render_progress(_status(job), job.id)
+                message = self._render_progress(_status(job), job.id)
 
             delivered = False
             age = time.monotonic() - job.url_received
@@ -227,7 +227,7 @@ class WipeJobs:
         # Without a working response_url, this result goes to the Home tab.
         if final and not delivered:
             try:
-                self.render_home(job.user_id)
+                self._render_home(job.user_id)
             except Exception as e:
                 logger.error(
                     f"Error showing wipe result: {type(e).__name__}")

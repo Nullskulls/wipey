@@ -268,7 +268,7 @@ def test_a_transport_error_keeps_the_counts(wipey):
 def test_one_wipe_per_user(wipey):
     _sign_up()
     confirmation = _confirmation(_command("all"))
-    main.wipes._jobs[USER] = jobs.WipeJob("running", USER, CLICK)
+    main.wipes._jobs[USER] = jobs._WipeJob("running", USER, CLICK)
 
     respond = _command("all")
     clicked = _click("confirm", confirmation)
