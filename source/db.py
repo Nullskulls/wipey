@@ -8,6 +8,10 @@ load_dotenv()
 
 DATABASE_URL = os.environ["DATABASE_URL"]
 
+# Some providers hand out the old postgres:// scheme; SQLAlchemy only accepts postgresql://.
+if DATABASE_URL.startswith("postgres://"):
+    DATABASE_URL = "postgresql://" + DATABASE_URL[len("postgres://"):]
+
 engine = create_engine(DATABASE_URL)
 
 class Base(DeclarativeBase):
@@ -19,7 +23,7 @@ class User(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     slack_user_id: Mapped[str] = mapped_column(String(50), unique=True, nullable=False)
-    encrypted_token: Mapped[str] = mapped_column(String(200), nullable=False)
+    encrypted_token: Mapped[str] = mapped_column(String(500), nullable=False)
     is_admin: Mapped[bool] = mapped_column(default=False)
 
 Base.metadata.create_all(engine)

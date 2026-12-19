@@ -20,7 +20,8 @@ class Encrypter:
         salt = os.urandom(SALT_BYTES)
         key = self.generate_key(key, salt)
         ciphertext = Fernet(key).encrypt(token.encode("utf-8"))
-        return base64.urlsafe_b64encode(salt + ciphertext)
+        # decode to str: bytes would be sent to Postgres as BYTEA and stored as a hex dump
+        return base64.urlsafe_b64encode(salt + ciphertext).decode("utf-8")
 
     def decrypt_token(self, key, encrypted_token):
         raw = base64.urlsafe_b64decode(encrypted_token)
