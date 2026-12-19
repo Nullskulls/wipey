@@ -13,7 +13,9 @@ A Slack app that deletes your messages with a slash command:
 | `all` | Every message of yours in the current conversation, thread replies included. |
 | a thread link, a link to any message in a thread, or a thread `ts` | Your messages in that thread. A bare `ts` means a thread in the current conversation. |
 
-Every wipe asks you to confirm first. Once confirmed, the same message shows progress with **Stop** and **Refresh** buttons. Wipey deletes newest to oldest, about 50 messages a minute to stay under Slack's `chat.delete` rate limit.
+Every wipe asks you to confirm first. Once confirmed, the same message shows progress with **Stop** and **Refresh** buttons. Wipey deletes newest to oldest, about 50 messages a minute to stay under Slack's `chat.delete` rate limit. The Home tab always shows your last wipe's result, which matters for wipes longer than the 30 minutes Slack lets Wipey update the message.
+
+Wipey deletes your messages, `/me` messages, and file shares. It leaves Slack's system lines, such as "joined the channel", and reports how many it left.
 
 ## How your token is kept
 

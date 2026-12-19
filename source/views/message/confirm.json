@@ -18,7 +18,7 @@
             "type": "plain_text",
             "text": "Confirm"
           },
-          "value": "$target",
+          "value": "$confirmation",
           "action_id": "wipe_confirm"
         },
         {
@@ -27,7 +27,7 @@
             "type": "plain_text",
             "text": "Cancel"
           },
-          "value": "wipe_cancel",
+          "value": "$confirmation",
           "action_id": "wipe_cancel"
         }
       ]

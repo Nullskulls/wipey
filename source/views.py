@@ -3,6 +3,7 @@ import json
 import db
 from pathlib import Path
 from string import Template
+from slack_sdk.errors import SlackApiError
 
 VIEWS_DIR = Path(__file__).parent / "views"
 
@@ -27,8 +28,11 @@ class RenderTemplate:
                 view=view
             )
             return True
+        except SlackApiError as e:
+            logger.error(f"Error publishing view: {e.response['error']}")
+            return False
         except Exception as e:
-            logger.error(f"Error publishing view: {e}")
+            logger.error(f"Error publishing view: {type(e).__name__}")
             return False
 
     def _get_view(self, surface, view_name, **values):
@@ -59,11 +63,11 @@ class RenderTemplate:
 
         return self._render_view(view, user_id)
 
-    def wipe_confirm(self, target, description):
+    def wipe_confirm(self, confirmation, description):
         return self._get_view(
             "message", "confirm",
             description=description,
-            target=json.dumps(target))
+            confirmation=confirmation)
 
-    def wipe_progress(self, status):
-        return self._get_view("message", "progress", status=status)
+    def wipe_progress(self, status, job):
+        return self._get_view("message", "progress", status=status, job=job)

@@ -55,24 +55,26 @@ def test_parse_target_rejects_bad_input(text):
         parse_target(text, "CHERE")
 
 
-def _fetch(slack, target, owner="UOWNER"):
+def _fetch(slack, target, stop=None, owner="UOWNER"):
     return MessageHandler().fetch_messages(
-        slack, target, owner, threading.Event())
+        slack, target, owner, stop or threading.Event())
 
 
 def test_thread_keeps_owners_messages_newest_first():
     slack = FakeSlack("UOWNER", threads={"100.000001": [
         msg("100.000001", "UOWNER"),
         msg("100.000002", "UOTHER"),
-        msg("100.000003", "UOWNER"),
+        msg("100.000003", "UOWNER", subtype="me_message"),
         msg("100.000004", "UOWNER", subtype="channel_join"),
-        msg("100.000005", "UOWNER"),
+        msg("100.000005", "UOWNER", subtype="file_share"),
+        msg("100.000006", "UOWNER"),
     ]})
 
     found = _fetch(slack, {
         "mode": "thread", "channel": "C1", "thread_ts": "100.000001"})
 
-    assert found == ["100.000005", "100.000003", "100.000001"]
+    assert found == (
+        ["100.000006", "100.000005", "100.000003", "100.000001"], 1)
 
 
 def test_count_takes_owners_newest_top_level_messages():
@@ -86,7 +88,30 @@ def test_count_takes_owners_newest_top_level_messages():
 
     found = _fetch(slack, {"mode": "count", "channel": "C1", "count": 2})
 
-    assert found == ["100.000008", "100.000006"]
+    assert found == (["100.000008", "100.000006"], 0)
+
+
+def test_count_reached_at_a_page_end_fetches_no_more_pages():
+    slack = FakeSlack("UOWNER", history=[
+        msg("100.000004", "UOWNER"),
+        msg("100.000003", "UOWNER"),
+        msg("100.000002", "UOWNER"),
+    ])
+    calls = []
+    first_page = slack.conversations_history
+
+    def history(channel, cursor=None, limit=None):
+        calls.append(cursor)
+        if cursor:
+            raise ConnectionError("second page")
+        return first_page(channel=channel, cursor=cursor, limit=limit)
+
+    slack.conversations_history = history
+
+    found = _fetch(slack, {"mode": "count", "channel": "C1", "count": 2})
+
+    assert found == (["100.000004", "100.000003"], 0)
+    assert calls == [None]
 
 
 def test_all_adds_thread_replies_once_in_time_order():
@@ -106,7 +131,34 @@ def test_all_adds_thread_replies_once_in_time_order():
 
     found = _fetch(slack, {"mode": "all", "channel": "C1"})
 
-    assert found == ["100.000009", "100.000004", "100.000002"]
+    assert found == (["100.000009", "100.000004", "100.000002"], 0)
+
+
+@pytest.mark.parametrize("method", [
+    "conversations_history", "conversations_replies"])
+def test_stop_ends_paging_at_the_next_page(method):
+    owned = [msg(f"100.00000{n}", "UOWNER") for n in range(1, 6)]
+    slack = FakeSlack(
+        "UOWNER",
+        history=[msg("100.000001", "UOWNER", reply_count=4)] + owned[1:],
+        threads={"100.000001": owned})
+    stop = threading.Event()
+    calls = []
+    real = getattr(slack, method)
+
+    def page_then_stop(**kwargs):
+        calls.append(kwargs.get("cursor"))
+        stop.set()
+        return real(**kwargs)
+
+    setattr(slack, method, page_then_stop)
+
+    found = _fetch(slack, {
+        "mode": "thread" if method == "conversations_replies" else "all",
+        "channel": "C1", "thread_ts": "100.000001"}, stop)
+
+    assert found == ([], 0)
+    assert calls == [None]
 
 
 class RecordingStop:
@@ -135,7 +187,7 @@ def test_wipe_paces_deletions_under_chat_delete_tier():
     assert 60 / handlers.DELETE_INTERVAL <= 50
 
 
-def test_wipe_retries_after_429(monkeypatch):
+def test_wipe_retries_after_429():
     slack = FakeSlack("UOWNER")
     calls = []
     real_delete = slack.chat_delete
@@ -148,16 +200,43 @@ def test_wipe_retries_after_429(monkeypatch):
         return real_delete(channel=channel, ts=ts)
 
     slack.chat_delete = rate_limited_once
-    sleeps = []
-    monkeypatch.setattr(handlers.time, "sleep", sleeps.append)
+    stop = RecordingStop()
 
     result = MessageHandler().wipe(
-        slack, "C1", ["1.000000"], RecordingStop(),
-        lambda deleted, failed: None)
+        slack, "C1", ["1.000000"], stop, lambda deleted, failed: None)
 
     assert result == (1, 0)
-    assert sleeps == [7]
+    assert stop.waits == [7, handlers.DELETE_INTERVAL]
     assert slack.deleted == ["1.000000"]
+
+
+def test_stop_interrupts_a_429_wait():
+    slack = FakeSlack("UOWNER")
+    attempts = []
+    limited = threading.Event()
+
+    def always_limited(channel, ts):
+        attempts.append(ts)
+        limited.set()
+        raise slack_error(
+            "ratelimited", status=429, headers={"Retry-After": "30"})
+
+    slack.chat_delete = always_limited
+    stop = threading.Event()
+    result = []
+    worker = threading.Thread(target=lambda: result.append(
+        MessageHandler().wipe(
+            slack, "C1", ["2.000000", "1.000000"], stop,
+            lambda deleted, failed: None)), daemon=True)
+
+    worker.start()
+    assert limited.wait(2)
+    stop.set()
+    worker.join(2)
+
+    assert not worker.is_alive()
+    assert attempts == ["2.000000"]
+    assert result == [(0, 0)]
 
 
 def test_wipe_counts_failures_and_keeps_going():

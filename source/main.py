@@ -1,7 +1,8 @@
-import json
 import logging
 import os
+import secrets
 import threading
+import time
 import db
 from slack_bolt import App
 # from slack_bolt.oauth.oauth_settings import OAuthSettings
@@ -46,6 +47,8 @@ HELP = (
 
 NO_PASSKEY = ("Wipey restarted and no longer has your passkey. Enter it on "
               "the Home tab, then run /wipey again.")
+USED = ("That confirmation was already used or replaced. Run /wipey "
+        "again if you still want a wipe.")
 NO_ACCESS = "Your token can't read that conversation."
 DEAD_TOKEN = "Your token no longer works. Replace it on the Home tab."
 
@@ -75,9 +78,21 @@ logger = logging.getLogger(__name__)
 # passkey again after a restart.
 passkeys = {}
 
+# Slack user ID -> (confirmation ID, target) of the user's latest
+# unanswered /wipey. Confirm and Cancel each use it up.
+confirmations = {}
 # Slack user ID -> that user's latest WipeJob.
 jobs = {}
 jobs_lock = threading.Lock()
+
+# Slack user ID -> lock that keeps the stored token and the cached
+# passkey in step while a token is saved or a passkey entered.
+user_locks = {}
+user_locks_lock = threading.Lock()
+
+# Slack accepts posts to a response_url for 30 minutes; a minute of
+# margin covers a slow post.
+RESPONSE_URL_LIFETIME = 29 * 60
 
 
 class WipeJob:
@@ -87,14 +102,19 @@ class WipeJob:
     posts 5 times at most: when it starts, when it has found the
     messages, at a third and two thirds done, and when it ends. Stop and
     Refresh clicks bring a fresh response_url, which the job switches to.
+    If the result can't be posted there, it goes to the Home tab.
     """
 
-    def __init__(self, response_url):
+    def __init__(self, job_id, user_id, response_url):
+        self.id = job_id
+        self.user_id = user_id
         self.response_url = response_url
+        self.url_received = time.monotonic()
         self.stop = threading.Event()
         self.lock = threading.Lock()
         self.deleted = 0
         self.failed = 0
+        self.skipped = 0
         self.total = None
         self.result = None
         self.milestones = set()
@@ -118,16 +138,36 @@ class WipeJob:
         with self.lock:
             if response_url:
                 self.response_url = response_url
-            if self.result is not None:
+                self.url_received = time.monotonic()
+            final = self.result is not None
+            if final:
                 message = {"text": self.result}
             else:
-                message = render_template.wipe_progress(self._status())
+                message = render_template.wipe_progress(
+                    self._status(), self.id)
+
+            delivered = False
+            age = time.monotonic() - self.url_received
+            if age < RESPONSE_URL_LIFETIME:
+                try:
+                    resp = WebhookClient(self.response_url).send(
+                        **message, replace_original=True)
+                    delivered = resp.status_code == 200
+                    if not delivered:
+                        logger.error(
+                            "Error updating wipe message: "
+                            f"{resp.status_code} {resp.body[:40]}")
+                except Exception as e:
+                    logger.error(
+                        f"Error updating wipe message: {type(e).__name__}")
+
+        # The Home tab shows the last result, so it never gets lost.
+        if final and not delivered:
             try:
-                WebhookClient(self.response_url).send(
-                    **message, replace_original=True)
+                _render_home(self.user_id)
             except Exception as e:
                 logger.error(
-                    f"Error updating wipe message: {type(e).__name__}")
+                    f"Error showing wipe result: {type(e).__name__}")
 
     def _status(self):
         if self.stop.is_set():
@@ -145,11 +185,17 @@ def _running(user_id):
     return (job := jobs.get(user_id)) is not None and job.result is None
 
 
+def _user_lock(user_id):
+    with user_locks_lock:
+        return user_locks.setdefault(user_id, threading.Lock())
+
+
 def _get_token(user_id):
-    if (passkey := passkeys.get(user_id)) is None:
-        return None
-    if not (user := db.methods.get_user(user_id)):
-        return None
+    with _user_lock(user_id):
+        if (passkey := passkeys.get(user_id)) is None:
+            return None
+        if not (user := db.methods.get_user(user_id)):
+            return None
     return encrypter.decrypt_token(
         passkey=passkey,
         encrypted_token=user.encrypted_token)
@@ -166,13 +212,17 @@ def _describe(target):
             "messages can't be recovered. Are you sure?")
 
 
-def _summary(deleted, failed, total):
-    summary = f"Deleted {deleted} of {total} messages"
-    if failed:
-        summary += f"; {failed} couldn't be deleted"
-    if deleted + failed < total:
+def _summary(job):
+    summary = f"Deleted {job.deleted} of {job.total} messages"
+    if job.failed:
+        summary += f"; {job.failed} couldn't be deleted"
+    if job.deleted + job.failed < job.total:
         summary += ". Stopped before the rest"
-    return summary + "."
+    summary += "."
+    if job.skipped:
+        summary += (f" Left {job.skipped} Slack system messages, such as "
+                    "joins, which Wipey doesn't delete.")
+    return summary
 
 
 def _wipe(job, user_id, target):
@@ -183,38 +233,61 @@ def _wipe(job, user_id, target):
     user_app = WebClient(token=token)
     # The token may belong to someone else, so wipe its owner's messages.
     owner_id = user_app.auth_test()["user_id"]
-    timestamps = message_handler.fetch_messages(
+    timestamps, job.skipped = message_handler.fetch_messages(
         user_app, target, owner_id, job.stop)
     if job.stop.is_set():
         return "Stopped. Nothing was deleted."
-    if not timestamps:
+    if not timestamps and not job.skipped:
         return "Found none of your messages there."
 
     job.found(len(timestamps))
-    deleted, failed = message_handler.wipe(
+    message_handler.wipe(
         user_app, target["channel"], timestamps, job.stop, job.progress)
-    return _summary(deleted, failed, len(timestamps))
+    return _summary(job)
 
 
 def _run_wipe(job, user_id, target):
-    result = "Something went wrong, so Wipey stopped."
     try:
         result = _wipe(job, user_id, target)
-    except SlackApiError as e:
-        error = e.response["error"]
-        result = SLACK_ERRORS.get(
-            error, f"Slack returned an error: `{error}`")
     except Exception as e:
-        logger.error(f"Error running wipe: {type(e).__name__}")
-    finally:
-        job.finish(result)
+        if isinstance(e, SlackApiError):
+            error = e.response["error"]
+            result = SLACK_ERRORS.get(
+                error, f"Slack returned an error: `{error}`")
+        else:
+            logger.error(f"Error running wipe: {type(e).__name__}")
+            result = "Something went wrong, so Wipey stopped."
+        # Keep what was already deleted in the report.
+        if job.total is not None:
+            result = f"{_summary(job)} {result}"
+    job.finish(result)
 
 
 def _render_home(user_id, status=None):
+    if status is None and (job := jobs.get(user_id)) and job.result:
+        status = f"*Last wipe:* {job.result}"
     render_template.render_home_tab(
         user_id=user_id,
         unlocked=user_id in passkeys,
         status=status)
+
+
+def _own_job(body, respond):
+    job = jobs.get(body["user"]["id"])
+    if job is None or job.id != body["actions"][0]["value"]:
+        respond(text="That wipe already ended.", replace_original=False)
+        return None
+    return job
+
+
+@app.error
+def handle_errors(error, body, respond):
+    # Bolt would log the error verbatim, and database errors carry the
+    # user IDs they queried.
+    logger.error(f"Error handling request: {type(error).__name__}")
+    if body.get("response_url"):
+        respond(text="Something went wrong. Try again later.",
+                replace_original=False)
 
 
 @app.command("/wipey")
@@ -239,7 +312,10 @@ def wipe_command(ack, command, respond):
     elif _running(user_id):
         respond("You already have a wipe running.")
     else:
-        respond(**render_template.wipe_confirm(target, _describe(target)))
+        confirm_id = secrets.token_urlsafe(8)
+        with jobs_lock:
+            confirmations[user_id] = (confirm_id, target)
+        respond(**render_template.wipe_confirm(confirm_id, _describe(target)))
 
 
 @app.action("wipe_confirm")
@@ -247,40 +323,65 @@ def confirm_wipe(ack, body, respond):
     ack()
 
     user_id = body["user"]["id"]
-    target = json.loads(body["actions"][0]["value"])
+    confirm_id = body["actions"][0]["value"]
 
     with jobs_lock:
-        if _running(user_id):
-            respond(text="You already have a wipe running.",
-                    replace_original=True)
-            return
-        job = jobs[user_id] = WipeJob(body["response_url"])
+        pending = confirmations.get(user_id)
+        if pending is None or pending[0] != confirm_id:
+            error = USED
+        elif _running(user_id):
+            error = "You already have a wipe running."
+        else:
+            error = None
+            del confirmations[user_id]
+            job = jobs[user_id] = WipeJob(
+                confirm_id, user_id, body["response_url"])
+
+    if error:
+        # A new message, so the one clicked keeps its own buttons.
+        respond(text=error, replace_original=False)
+        return
 
     # Off the listener thread, so a long wipe doesn't hold up other users.
     threading.Thread(
-        target=_run_wipe, args=(job, user_id, target), daemon=True).start()
+        target=_run_wipe, args=(job, user_id, pending[1]),
+        daemon=True).start()
 
 
 @app.action("wipe_cancel")
-def cancel_wipe(ack, respond):
+def cancel_wipe(ack, body, respond):
     ack()
-    respond(text="Cancelled. Nothing was deleted.", replace_original=True)
+
+    user_id = body["user"]["id"]
+
+    with jobs_lock:
+        pending = confirmations.get(user_id)
+        cancelled = (pending is not None
+                     and pending[0] == body["actions"][0]["value"])
+        if cancelled:
+            del confirmations[user_id]
+
+    if cancelled:
+        respond(text="Cancelled. Nothing was deleted.",
+                replace_original=True)
+    else:
+        respond(text=USED, replace_original=False)
 
 
 @app.action("wipe_stop")
-def stop_wipe(ack, body):
+def stop_wipe(ack, body, respond):
     ack()
 
-    if job := jobs.get(body["user"]["id"]):
+    if job := _own_job(body, respond):
         job.stop.set()
         job.report(body["response_url"])
 
 
 @app.action("wipe_refresh")
-def refresh_wipe(ack, body):
+def refresh_wipe(ack, body, respond):
     ack()
 
-    if job := jobs.get(body["user"]["id"]):
+    if job := _own_job(body, respond):
         job.report(body["response_url"])
 
 
@@ -317,15 +418,16 @@ def handle_submit(ack, body):
         passkey=passkey,
         token=token)
 
-    if db.methods.get_user(user_id):
-        db.methods.update_user_token(user_id, encrypted_token)
-    else:
-        db.methods.add_user(
-            slack_user_id=user_id,
-            encrypted_token=encrypted_token,
-            is_admin=False)
+    with _user_lock(user_id):
+        if db.methods.get_user(user_id):
+            db.methods.update_user_token(user_id, encrypted_token)
+        else:
+            db.methods.add_user(
+                slack_user_id=user_id,
+                encrypted_token=encrypted_token,
+                is_admin=False)
 
-    passkeys[user_id] = passkey
+        passkeys[user_id] = passkey
     _render_home(user_id, "Token saved.")
 
 
@@ -338,20 +440,20 @@ def handle_passkey(ack, body):
     passkey = (body["view"]["state"]["values"]["passkey_input"]
                ["passkey-action"]["value"])
 
-    if not (user := db.methods.get_user(user_id)):
-        _render_home(user_id)
-        return
+    with _user_lock(user_id):
+        if not (user := db.methods.get_user(user_id)):
+            status = None
+        else:
+            try:
+                encrypter.decrypt_token(
+                    passkey=passkey or "",
+                    encrypted_token=user.encrypted_token)
+                passkeys[user_id] = passkey
+                status = "Unlocked."
+            except InvalidToken:
+                status = "Wrong passkey. Try again."
 
-    try:
-        encrypter.decrypt_token(
-            passkey=passkey or "",
-            encrypted_token=user.encrypted_token)
-    except InvalidToken:
-        _render_home(user_id, "Wrong passkey. Try again.")
-        return
-
-    passkeys[user_id] = passkey
-    _render_home(user_id, "Unlocked.")
+    _render_home(user_id, status)
 
 
 if __name__ == "__main__":

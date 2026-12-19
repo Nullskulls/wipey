@@ -1,6 +1,5 @@
 import logging
 import re
-import time
 from urllib.parse import parse_qs
 from urllib.parse import urlparse
 from slack_sdk.errors import SlackApiError
@@ -9,9 +8,10 @@ from slack_sdk.errors import SlackApiError
 # every 1.2 seconds stays under it. 429 retries are the backstop.
 DELETE_INTERVAL = 1.2
 HISTORY_PAGE_SIZE = 200
-# Subtypes chat.delete accepts for a user's own messages; None covers
-# normal messages.
-DELETABLE_SUBTYPES = {None, "thread_broadcast"}
+# Subtypes of a user's own content, which their token can delete; None
+# covers normal messages. Their other messages, such as joins and topic
+# changes, are Slack's system lines, so Wipey leaves and counts them.
+DELETABLE_SUBTYPES = {None, "thread_broadcast", "me_message", "file_share"}
 
 TS_PATTERN = re.compile(r"\d{10}\.\d{6}")
 PERMALINK_PATH = re.compile(r"/archives/([A-Z0-9]+)/p(\d{10})(\d{6})")
@@ -49,11 +49,16 @@ def parse_target(text, channel):
     return {"mode": "thread", "channel": path[1], "thread_ts": thread_ts}
 
 
+class Stopped(Exception):
+    """The user pressed Stop while Wipey was waiting on Slack."""
+
+
 class MessageHandler:
 
-    def purge_message(self, user_app, message_ts, channel):
+    def purge_message(self, user_app, message_ts, channel, stop):
         try:
             self._call_with_retry(
+                stop,
                 user_app.chat_delete,
                 channel=channel,
                 ts=message_ts
@@ -64,25 +69,24 @@ class MessageHandler:
             return False
 
     def fetch_messages(self, user_app, target, user_id, stop):
-        """Timestamps of user_id's messages in target, newest first."""
+        """Returns user_id's deletable messages in target, newest first,
+        and how many other messages of theirs it skipped, such as joins.
+        """
         channel = target["channel"]
-        if target["mode"] == "thread":
-            found = self._fetch_thread(
-                user_app, channel, target["thread_ts"], user_id)
-        else:
-            found = set()
-            limit = target.get("count")
-            for message in self._pages(
-                    user_app.conversations_history, channel=channel):
-                if stop.is_set() or (limit and len(found) == limit):
-                    break
-                if self._is_own(message, user_id):
-                    found.add(message["ts"])
-                if target["mode"] == "all" and message.get("reply_count"):
-                    found |= self._fetch_thread(
-                        user_app, channel, message["ts"], user_id)
+        found = set()
+        skipped = set()
+        try:
+            if target["mode"] == "thread":
+                self._fetch_thread(
+                    user_app, channel, target["thread_ts"], user_id, stop,
+                    found, skipped)
+            else:
+                self._fetch_history(
+                    user_app, target, user_id, stop, found, skipped)
+        except Stopped:
+            return [], 0
 
-        return sorted(found, key=float, reverse=True)
+        return sorted(found, key=float, reverse=True), len(skipped)
 
     def wipe(self, user_app, channel, timestamps, stop, on_progress):
         deleted = 0
@@ -90,10 +94,13 @@ class MessageHandler:
         for ts in timestamps:
             if stop.is_set():
                 break
-            if self.purge_message(user_app, ts, channel):
-                deleted += 1
-            else:
-                failed += 1
+            try:
+                if self.purge_message(user_app, ts, channel, stop):
+                    deleted += 1
+                else:
+                    failed += 1
+            except Stopped:
+                break
             on_progress(deleted, failed)
             # Paces calls under chat.delete's rate limit; returns early
             # when the user presses Stop.
@@ -101,35 +108,55 @@ class MessageHandler:
 
         return deleted, failed
 
-    def _fetch_thread(self, user_app, channel, thread_ts, user_id):
-        return {
-            message["ts"]
-            for message in self._pages(
-                user_app.conversations_replies,
+    def _fetch_history(self, user_app, target, user_id, stop, found,
+                       skipped):
+        limit = target.get("count")
+        for message in self._pages(
+                stop, user_app.conversations_history,
+                channel=target["channel"]):
+            self._sort_own(message, user_id, found, skipped)
+            if limit and len(found) == limit:
+                return
+            if target["mode"] == "all" and message.get("reply_count"):
+                self._fetch_thread(
+                    user_app, target["channel"], message["ts"], user_id,
+                    stop, found, skipped)
+
+    def _fetch_thread(self, user_app, channel, thread_ts, user_id, stop,
+                      found, skipped):
+        for message in self._pages(
+                stop, user_app.conversations_replies,
                 channel=channel,
-                ts=thread_ts)
-            if self._is_own(message, user_id)
-        }
+                ts=thread_ts):
+            self._sort_own(message, user_id, found, skipped)
 
-    def _is_own(self, message, user_id):
-        return (message.get("user") == user_id
-                and message.get("subtype") in DELETABLE_SUBTYPES)
+    def _sort_own(self, message, user_id, found, skipped):
+        if message.get("user") != user_id:
+            return
+        if message.get("subtype") in DELETABLE_SUBTYPES:
+            found.add(message["ts"])
+        else:
+            skipped.add(message["ts"])
 
-    def _pages(self, api_call, **kwargs):
+    def _pages(self, stop, api_call, **kwargs):
         cursor = None
         while True:
+            if stop.is_set():
+                raise Stopped
             resp = self._call_with_retry(
-                api_call, cursor=cursor, limit=HISTORY_PAGE_SIZE, **kwargs)
+                stop, api_call, cursor=cursor, limit=HISTORY_PAGE_SIZE,
+                **kwargs)
             yield from resp["messages"]
             if not (cursor := resp.get("response_metadata", {})
                     .get("next_cursor")):
                 return
 
-    def _call_with_retry(self, api_call, **kwargs):
+    def _call_with_retry(self, stop, api_call, **kwargs):
         while True:
             try:
                 return api_call(**kwargs)
             except SlackApiError as e:
                 if e.response.status_code != 429:
                     raise
-                time.sleep(int(e.response.headers.get("Retry-After", 1)))
+                if stop.wait(int(e.response.headers.get("Retry-After", 1))):
+                    raise Stopped
