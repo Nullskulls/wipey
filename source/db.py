@@ -1,8 +1,9 @@
 import os
 from dotenv import load_dotenv
-from sqlalchemy import String, Text, create_engine, select
+from sqlalchemy import String, Text, create_engine, event, inspect, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
+from sqlalchemy.schema import CreateSchema
 
 load_dotenv()
 
@@ -27,6 +28,17 @@ class User(Base):
         String(50), unique=True, nullable=False)
     encrypted_token: Mapped[str] = mapped_column(Text, nullable=False)
     is_admin: Mapped[bool] = mapped_column(default=False)
+
+
+# Postgres needs the schema before its tables. SQLite has no CREATE
+# SCHEMA; there the schema is an attached database. The check comes
+# first because CREATE SCHEMA IF NOT EXISTS still needs CREATE on the
+# database, which a role given an existing schema may lack.
+@event.listens_for(User.__table__, "before_create")
+def _create_schema(table, connection, **kw):
+    if (connection.dialect.name == "postgresql"
+            and not inspect(connection).has_schema(table.schema)):
+        connection.execute(CreateSchema(table.schema))
 
 
 Base.metadata.create_all(engine)
