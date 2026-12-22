@@ -214,6 +214,13 @@ def test_reconnect_replaces_the_token_only_for_the_same_user(
     assert _callback(_state(_url(wipey.views[-1]))) == oauth.CONNECTED
     assert main.encrypter.decrypt_token(PASSKEY, _stored()) == TOKEN
 
+    # Without a cached passkey there is nothing to encrypt a new token
+    # with, so the Home tab asks for the passkey first.
+    main.passkeys.clear()
+    main.home_tab(event={"user": USER})
+    assert "passkey_input" in _blocks(wipey.views[-1])
+    assert "connect_slack" not in str(wipey.views[-1])
+
 
 def test_dashboard_has_no_reconnect_with_oauth_off(wipey, monkeypatch):
     _sign_up()
