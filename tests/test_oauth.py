@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 import pytest
 from dotenv import dotenv_values
 from slack_bolt.request import BoltRequest
+from sqlalchemy.exc import OperationalError
 
 import oauth
 from auth import Encrypter
@@ -24,6 +25,7 @@ from conftest import _sign_up
 from conftest import _texts
 from conftest import db
 from conftest import main
+from conftest import slack_error
 
 REDIRECT = "/slack/oauth_redirect"
 OTHER = "UOTHER"
@@ -33,11 +35,14 @@ OTHER = "UOTHER"
 def exchange(monkeypatch):
     """Slack's oauth.v2.access, answering with authed_user."""
     fake = SimpleNamespace(
-        calls=[], authed_user={"id": USER, "access_token": TOKEN})
+        calls=[], authed_user={"id": USER, "access_token": TOKEN},
+        error=None)
 
     class Client:
         def oauth_v2_access(self, **kwargs):
             fake.calls.append(kwargs)
+            if fake.error:
+                raise fake.error
             return {"ok": True, "authed_user": fake.authed_user}
 
     monkeypatch.setattr(oauth, "WebClient", Client)
@@ -207,6 +212,38 @@ def test_state_started_by_another_user_stores_nothing(wipey, exchange):
     assert _stored(OTHER) is None
 
 
+def test_failed_exchange_stores_nothing(wipey, exchange, caplog):
+    exchange.error = slack_error("invalid_code")
+    state = _state(_url(_setup()["view"]))
+
+    assert _callback(state) == oauth.FAILED
+
+    assert _stored() is None
+    assert "Error exchanging OAuth code: invalid_code" in caplog.text
+
+
+def test_exchange_without_a_user_token_stores_nothing(wipey, exchange):
+    exchange.authed_user = {"id": USER}
+    state = _state(_url(_setup()["view"]))
+
+    assert _callback(state) == oauth.FAILED
+
+    assert _stored() is None
+
+
+def test_expired_states_are_pruned(wipey, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(oauth, "time", SimpleNamespace(
+        monotonic=lambda: now[0]))
+    main.oauth.start(USER)
+    main.oauth.start(OTHER)
+
+    now[0] += oauth.STATE_LIFETIME + 1
+    main.oauth.start(USER)
+
+    assert len(main.oauth._states) == 1
+
+
 def test_passkey_lost_before_callback_stores_nothing(wipey, exchange):
     state = _state(_url(_setup()["view"]))
     main.passkeys.clear()
@@ -301,6 +338,32 @@ def test_bolt_keeps_the_bot_token_with_oauth_settings(wipey, monkeypatch):
     assert "SLACK_CLIENT_SECRET" not in os.environ
 
 
+def test_unexpected_error_shows_a_page_without_user_ids(
+        wipey, exchange, monkeypatch, capfd, caplog):
+    def database_down(user_id, token):
+        raise OperationalError(
+            "UPDATE users WHERE slack_user_id = ?", (user_id,),
+            Exception("database is down"))
+
+    monkeypatch.setattr(main.oauth, "_save_token", database_down)
+    state = _state(_url(_setup()["view"]))
+    server = main.oauth.serve(0)
+    host, port = server.server_address
+    try:
+        with urllib.request.urlopen(
+                f"http://{host}:{port}{REDIRECT}?state={state}"
+                "&code=c") as page:
+            body = page.read().decode("utf-8")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert oauth.BROKEN in body
+    assert "Error finishing OAuth: OperationalError" in caplog.text
+    output = capfd.readouterr()
+    assert USER not in output.out + output.err + caplog.text
+
+
 def test_redirect_page_is_served_on_localhost_and_logs_nothing(
         wipey, exchange, capfd, caplog):
     state = _state(_url(_setup()["view"]))
@@ -322,6 +385,7 @@ def test_redirect_page_is_served_on_localhost_and_logs_nothing(
     assert host == "127.0.0.1"
     assert "Wipey is connected." in body
     assert headers["Cache-Control"] == "no-store"
+    assert headers["Referrer-Policy"] == "no-referrer"
     assert other.value.code == 404
     output = capfd.readouterr()
     logged = output.out + output.err + caplog.text
