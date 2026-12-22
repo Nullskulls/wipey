@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 import threading
 import db
 from slack_bolt import App
@@ -43,6 +44,18 @@ HELP = (
     "• `/wipey <thread_ts>` does the same for a thread in this "
     "conversation.\n"
     "Wipey asks you to confirm first, then deletes newest to oldest.")
+
+# The user token scopes in the manifest shown on the Home tab.
+REQUIRED_SCOPES = {"channels:history", "groups:history", "im:history",
+                   "mpim:history", "chat:write"}
+
+# Printable ASCII without spaces. Anything else, such as a pasted
+# zero-width space or line break, breaks the request header, so Slack is
+# never asked.
+TOKEN_PATTERN = re.compile(r"[!-~]+")
+
+NOT_USER_TOKEN = ("That's a bot or app token. Wipey needs your user "
+                  "token, the one that starts with `xoxp-`.")
 
 app = App(
     token=SLACK_BOT_TOKEN,
@@ -90,6 +103,31 @@ def _describe(target):
     return (":warning: *This deletes every message you have posted in "
             "this conversation, thread replies included.* Deleted "
             "messages can't be recovered. Are you sure?")
+
+
+def _check_token(token):
+    """Returns why Wipey can't use token, or None if it can."""
+    if not TOKEN_PATTERN.fullmatch(token):
+        return ("That doesn't look like a Slack token. Copy it again, "
+                "without spaces or other extra characters.")
+    try:
+        response = WebClient(token=token).auth_test()
+    except SlackApiError as e:
+        if e.response["error"] == "not_allowed_token_type":
+            return NOT_USER_TOKEN
+        return "Slack rejected that token. Check it and try again."
+    except OSError:
+        return "Couldn't reach Slack. Try again in a moment."
+
+    if response.get("bot_id"):
+        return NOT_USER_TOKEN
+    headers = {k.lower(): v for k, v in response.headers.items()}
+    granted = headers.get("x-oauth-scopes", "").replace(" ", "").split(",")
+    if missing := REQUIRED_SCOPES - set(granted):
+        return (f"That token is missing {', '.join(sorted(missing))}. Add "
+                "them to your app's user token scopes, reinstall it, and "
+                "submit the new token.")
+    return None
 
 
 def _render_home(user_id, status=None):
@@ -205,11 +243,8 @@ def handle_submit(ack, body):
         _render_home(user_id, "Enter both your token and a passkey.")
         return
 
-    try:
-        WebClient(token=token).auth_test()
-    except SlackApiError:
-        _render_home(user_id, "Slack rejected that token. Check it and "
-                              "try again.")
+    if error := _check_token(token):
+        _render_home(user_id, error)
         return
 
     encrypted_token = encrypter.encrypt_token(

@@ -1,6 +1,7 @@
+import json
 import threading
 import time
-from unittest import mock
+from urllib.error import URLError
 
 import pytest
 from slack_bolt.request import BoltRequest
@@ -8,6 +9,7 @@ from slack_sdk.errors import SlackApiError
 from sqlalchemy.exc import OperationalError
 
 from auth import Encrypter
+from conftest import OWNER
 from conftest import PASSKEY
 from conftest import TOKEN
 from conftest import USER
@@ -17,6 +19,7 @@ from conftest import _confirmation
 from conftest import _enter_passkey
 from conftest import _sign_up
 from conftest import _texts
+from conftest import auth_ok
 from conftest import db
 from conftest import main
 from conftest import slack_error
@@ -33,18 +36,54 @@ def test_sign_up_stores_only_ciphertext_and_caches_passkey(wipey):
     assert "Token saved." in _texts(wipey.views[-1])
 
 
-def test_sign_up_rejects_a_dead_token(wipey, monkeypatch):
-    def dead(token):
-        client = mock.Mock()
-        client.auth_test.side_effect = slack_error("invalid_auth")
-        return client
+def _raise(error):
+    def auth_test():
+        raise error
+    return auth_test
 
-    monkeypatch.setattr(main, "WebClient", dead)
 
-    _sign_up()
+@pytest.mark.parametrize("token, auth_test, status", [
+    ("xoxp-dead", _raise(slack_error("invalid_auth")),
+     "Slack rejected that token"),
+    ("xapp-1-A1-2-abc", _raise(slack_error("not_allowed_token_type")),
+     "That's a bot or app token"),
+    ("xoxb-bot", lambda: auth_ok(OWNER, bot_id="B1"),
+     "That's a bot or app token"),
+    ("xoxp-narrow",
+     lambda: auth_ok(OWNER, scopes="channels:history,chat:write"),
+     "missing groups:history, im:history, mpim:history."),
+    # A zero-width space pasted with the token. The real client raises
+    # this while it writes the request header.
+    ("xoxp-1\u200b2", _raise(UnicodeEncodeError(
+        "latin-1", "\u200b", 0, 1, "ordinal not in range(256)")),
+     "doesn't look like a Slack token"),
+    ("xoxp-offline", _raise(URLError("timed out")),
+     "Couldn't reach Slack"),
+])
+def test_sign_up_shows_why_a_token_is_rejected(
+        wipey, monkeypatch, token, auth_test, status):
+    monkeypatch.setattr(wipey.slack, "auth_test", auth_test)
+
+    _sign_up(token)
 
     assert db.methods.get_user(USER) is None
-    assert "Slack rejected that token" in _texts(wipey.views[-1])
+    assert "token_input" in _blocks(wipey.views[-1])
+    assert status in _texts(wipey.views[-1])
+    assert token not in json.dumps(wipey.views, ensure_ascii=False)
+
+
+def test_replace_token_keeps_the_old_token_if_the_new_one_is_rejected(
+        wipey, monkeypatch):
+    _sign_up()
+    monkeypatch.setattr(
+        wipey.slack, "auth_test", lambda: auth_ok(OWNER, bot_id="B1"))
+
+    _sign_up("xoxb-bot", passkey="new passkey")
+
+    stored = db.methods.get_user(USER).encrypted_token
+    assert main.encrypter.decrypt_token(PASSKEY, stored) == TOKEN
+    assert main.passkeys == {USER: PASSKEY}
+    assert "That's a bot or app token" in _texts(wipey.views[-1])
 
 
 def test_after_restart_only_the_passkey_is_asked_for(wipey):

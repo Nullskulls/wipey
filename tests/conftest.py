@@ -44,6 +44,19 @@ def slack_error(error, status=200, headers=None):
         status_code=status))
 
 
+def auth_ok(user_id, scopes=(
+        "channels:history,groups:history,im:history,mpim:history,"
+        "chat:write"), **data):
+    return SlackResponse(
+        client=None,
+        http_verb="POST",
+        api_url="https://slack.com/api/auth.test",
+        req_args={},
+        data={"ok": True, "user_id": user_id, **data},
+        headers={"x-oauth-scopes": scopes},
+        status_code=200)
+
+
 def msg(ts, user, subtype=None, reply_count=0):
     message = {"ts": ts, "user": user}
     if subtype:
@@ -66,7 +79,7 @@ class FakeSlack:
         self.on_delete = None
 
     def auth_test(self):
-        return {"ok": True, "user_id": self.owner}
+        return auth_ok(self.owner)
 
     def conversations_history(self, channel, cursor=None, limit=None):
         return self._page(self.history, cursor)
