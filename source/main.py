@@ -27,7 +27,6 @@ SLACK_SIGNING_SECRET = os.environ.get("SLACK_SIGNING_SECRET")
 SLACK_CLIENT_ID = os.environ.pop("SLACK_CLIENT_ID", None)
 SLACK_CLIENT_SECRET = os.environ.pop("SLACK_CLIENT_SECRET", None)
 SLACK_REDIRECT_URI = os.environ.get("SLACK_REDIRECT_URI")
-OAUTH_PORT = int(os.environ.get("OAUTH_PORT", "3000"))
 
 HELP = (
     "*Usage:* `/wipey <number | all | thread_link | thread_ts | help>`\n"
@@ -110,16 +109,19 @@ def _store_token(user_id, encrypted_token):
 
 
 def _save_connected_token(user_id, token):
-    """Encrypts an OAuth token with the user's cached passkey; False
-    when there is none."""
+    # Every state belongs to a user whose passkey is cached, and both
+    # live in memory, so a restart loses them together.
     with _user_lock(user_id):
-        if (passkey := passkeys.get(user_id)) is None:
-            return False
         _store_token(user_id, encrypter.encrypt_token(
-            passkey=passkey,
+            passkey=passkeys[user_id],
             token=token))
-    _render_home(user_id, "Connected to Slack.")
-    return True
+
+
+def _oauth_port():
+    port = os.environ.get("OAUTH_PORT") or "3000"
+    if not port.isdigit() or not 0 < int(port) < 65536:
+        raise SystemExit("OAUTH_PORT must be a port number, such as 3000.")
+    return int(port)
 
 
 wipes = WipeJobs(
@@ -131,7 +133,12 @@ oauth = SlackOAuth(
     client_id=SLACK_CLIENT_ID,
     client_secret=SLACK_CLIENT_SECRET,
     redirect_uri=SLACK_REDIRECT_URI,
-    save_token=_save_connected_token)
+    save_token=_save_connected_token,
+    render_home=_render_home)
+# Wipey's bot token serves one workspace, which every command and Home
+# tab event comes from.
+if oauth.enabled:
+    oauth.team = app.client.auth_test()["team_id"]
 
 
 @app.error
@@ -319,6 +326,6 @@ def handle_passkey(ack, body):
 
 if __name__ == "__main__":
     if oauth.enabled:
-        oauth.serve(OAUTH_PORT)
+        oauth.serve(_oauth_port())
     socket_mode_handler = SocketModeHandler(app=app, app_token=SLACK_APP_TOKEN)
     socket_mode_handler.start()

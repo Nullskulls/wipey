@@ -17,17 +17,19 @@ USER_SCOPES = ["channels:history", "groups:history", "im:history",
                "mpim:history", "chat:write"]
 STATE_LIFETIME = 10 * 60
 
+REQUEST_TIMEOUT = 10
+
 CONNECTED = "Wipey is connected. Go back to Slack and run /wipey."
-EXPIRED = ("This link expired or was already used. Open Wipey's Home tab "
-           "in Slack and start again.")
+CONNECTED_HOME = "Connected to Slack."
+# Wipey keeps states and passkeys in memory, so a restart between
+# choosing a passkey and coming back lands here too.
+EXPIRED = ("This link expired, was already used, or Wipey restarted since "
+           "you opened it. Open Wipey's Home tab in Slack and start again.")
 DENIED = ("Slack didn't connect Wipey. Open Wipey's Home tab in Slack to "
           "try again, or paste a token there instead.")
-WRONG_USER = ("You signed in to Slack as someone other than the person "
-              "who started setup, so Wipey saved nothing. Start again from "
-              "Wipey's Home tab.")
-NO_PASSKEY = ("Wipey restarted and no longer has the passkey you chose, so "
-              "it saved nothing. Open Wipey's Home tab in Slack and start "
-              "again.")
+WRONG_USER = ("You signed in to Slack as a different person or workspace "
+              "from the one that started setup, so Wipey saved nothing. "
+              "Start again from Wipey's Home tab.")
 FAILED = ("Slack couldn't finish connecting Wipey. Open Wipey's Home tab "
           "in Slack and start again.")
 BROKEN = "Something went wrong. Try again later."
@@ -42,16 +44,21 @@ logger = logging.getLogger(__name__)
 class SlackOAuth:
     """Connect with Slack: trades OAuth v2 codes for user tokens.
 
-    Each token goes straight to save_token, which encrypts it with the
-    user's cached passkey and returns False when there is none.
+    Each token goes straight to save_token(user_id, token), which
+    encrypts it with the user's cached passkey. render_home(user_id,
+    status) republishes their Home tab once the redirect is handled.
+    team is the ID of the workspace tokens must be for.
     """
 
-    def __init__(self, client_id, client_secret, redirect_uri, save_token):
+    def __init__(self, client_id, client_secret, redirect_uri, save_token,
+                 render_home):
         self.enabled = bool(client_id and client_secret and redirect_uri)
         self._client_id = client_id
         self._client_secret = client_secret
         self._redirect_uri = redirect_uri
         self._save_token = save_token
+        self._render_home = render_home
+        self.team = None
         # state -> (Slack user ID, expiry). Kept in memory only.
         self._states = {}
         self._lock = threading.Lock()
@@ -68,7 +75,7 @@ class SlackOAuth:
         return AuthorizeUrlGenerator(
             client_id=self._client_id,
             redirect_uri=self._redirect_uri,
-            user_scopes=USER_SCOPES).generate(state)
+            user_scopes=USER_SCOPES).generate(state, team=self.team)
 
     def finish(self, path):
         """Handles Slack's redirect to path; returns the page's message,
@@ -84,7 +91,18 @@ class SlackOAuth:
                 params.get("state", [""])[0], (None, 0))
         if user_id is None or expiry <= time.monotonic():
             return EXPIRED
-        if not (code := params.get("code", [""])[0]):
+
+        message = self._connect(user_id, params.get("code", [""])[0])
+        # A fresh Home tab replaces the used link with a working one.
+        try:
+            self._render_home(
+                user_id, CONNECTED_HOME if message == CONNECTED else None)
+        except Exception as e:
+            logger.error(f"Error updating Home tab: {type(e).__name__}")
+        return message
+
+    def _connect(self, user_id, code):
+        if not code:
             return DENIED
 
         try:
@@ -99,14 +117,19 @@ class SlackOAuth:
             return FAILED
 
         authed_user = response.get("authed_user") or {}
+        team = (response.get("team") or {}).get("id")
         # Otherwise one person's Slack account could be linked to
-        # another person's Wipey.
-        if authed_user.get("id") != user_id:
+        # another person's Wipey. Slack may ignore the team hint, so the
+        # response says which workspace the token is for.
+        if authed_user.get("id") != user_id or team != self.team:
             return WRONG_USER
         if not (token := authed_user.get("access_token")):
             return FAILED
-        if not self._save_token(user_id, token):
-            return NO_PASSKEY
+        self._save_token(user_id, token)
+        with self._lock:
+            self._states = {
+                s: entry for s, entry in self._states.items()
+                if entry[0] != user_id}
         return CONNECTED
 
     def serve(self, port):
@@ -118,6 +141,12 @@ class SlackOAuth:
 
 
 class _RedirectHandler(BaseHTTPRequestHandler):
+
+    def setup(self):
+        # A client that connects and sends nothing would otherwise hold
+        # its thread forever.
+        self.timeout = REQUEST_TIMEOUT
+        super().setup()
 
     def do_GET(self):
         try:

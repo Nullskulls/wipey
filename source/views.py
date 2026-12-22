@@ -61,6 +61,9 @@ class RenderTemplate:
                 view["blocks"][1:1] = self._get_view("home", "setup")
         elif unlocked:
             view = self._get_view("home", "dashboard")
+            if connect:
+                view["blocks"][1:1] = self._get_view(
+                    "home", "reconnect", url=connect(user_id))
         else:
             view = self._get_view("home", "passkey")
 

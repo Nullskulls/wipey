@@ -1,4 +1,5 @@
 import os
+import socket
 import time
 import urllib.error
 import urllib.request
@@ -36,14 +37,15 @@ def exchange(monkeypatch):
     """Slack's oauth.v2.access, answering with authed_user."""
     fake = SimpleNamespace(
         calls=[], authed_user={"id": USER, "access_token": TOKEN},
-        error=None)
+        team="T1", error=None)
 
     class Client:
         def oauth_v2_access(self, **kwargs):
             fake.calls.append(kwargs)
             if fake.error:
                 raise fake.error
-            return {"ok": True, "authed_user": fake.authed_user}
+            return {"ok": True, "team": {"id": fake.team},
+                    "authed_user": fake.authed_user}
 
     monkeypatch.setattr(oauth, "WebClient", Client)
     return fake
@@ -120,6 +122,8 @@ def test_choosing_a_passkey_leads_to_slack_with_user_scopes(wipey):
     assert params["scope"] == [""]
     assert params["user_scope"][0].split(",") == oauth.USER_SCOPES
     assert params["redirect_uri"] == [os.environ["SLACK_REDIRECT_URI"]]
+    # The bot token's workspace, from auth.test in conftest.
+    assert params["team"] == ["T1"]
     assert main.passkeys == {USER: PASSKEY}
     # The Home tab offers its own link, with the paste form below it.
     home = wipey.views[-1]
@@ -145,6 +149,77 @@ def test_callback_stores_only_ciphertext_and_unlocks(wipey, exchange):
     assert "Replace your token" in _texts(wipey.views[-1])
     assert _command("2").last["blocks"][1]["elements"][0][
         "action_id"] == "wipe_confirm"
+
+
+def test_connecting_drops_the_users_other_links(wipey, exchange):
+    first = _state(_url(_setup()["view"]))
+    second = _state(main.oauth.start(USER))
+    other = _state(main.oauth.start(OTHER))
+
+    assert _callback(first) == oauth.CONNECTED
+
+    assert second not in main.oauth._states
+    assert other in main.oauth._states
+
+
+def test_home_tab_failure_after_saving_still_reports_success(
+        wipey, exchange, monkeypatch, caplog):
+    state = _state(_url(_setup()["view"]))
+
+    def refused(**kwargs):
+        # Errors like this one can carry the user ID.
+        raise RuntimeError(kwargs["user_id"])
+
+    monkeypatch.setattr(main.render_template, "render_home_tab", refused)
+
+    assert _callback(state) == oauth.CONNECTED
+
+    assert _stored() is not None
+    assert "Error updating Home tab: RuntimeError" in caplog.text
+    assert USER not in caplog.text
+
+
+@pytest.mark.parametrize("outcome", ["denied", "failed", "wrong_user"])
+def test_failures_republish_a_working_home_tab(wipey, exchange, outcome):
+    if outcome == "failed":
+        exchange.error = slack_error("invalid_code")
+    if outcome == "wrong_user":
+        exchange.authed_user = {"id": OTHER, "access_token": "xoxp-other"}
+    used = _state(_url(_setup()["view"]))
+    published = len(wipey.views)
+
+    _callback(used, code=None if outcome == "denied" else "c")
+
+    assert len(wipey.views) == published + 1
+    fresh = _state(_url(wipey.views[-1]))
+    exchange.error = None
+    exchange.authed_user = {"id": USER, "access_token": TOKEN}
+    assert _callback(fresh) == oauth.CONNECTED
+
+
+def test_reconnect_replaces_the_token_only_for_the_same_user(
+        wipey, exchange):
+    _sign_up(token="xoxp-old")
+    home = wipey.views[-1]
+    assert "Reconnect with Slack" in _texts(home)
+
+    exchange.authed_user = {"id": OTHER, "access_token": "xoxp-other"}
+    assert _callback(_state(_url(home))) == oauth.WRONG_USER
+    assert main.encrypter.decrypt_token(PASSKEY, _stored()) == "xoxp-old"
+
+    exchange.authed_user = {"id": USER, "access_token": TOKEN}
+    assert _callback(_state(_url(wipey.views[-1]))) == oauth.CONNECTED
+    assert main.encrypter.decrypt_token(PASSKEY, _stored()) == TOKEN
+
+
+def test_dashboard_has_no_reconnect_with_oauth_off(wipey, monkeypatch):
+    _sign_up()
+    monkeypatch.setattr(main, "oauth", oauth.SlackOAuth(
+        None, None, None, save_token=None, render_home=None))
+
+    main.home_tab(event={"user": USER})
+
+    assert "Reconnect with Slack" not in _texts(wipey.views[-1])
 
 
 @pytest.mark.parametrize("state", [None, "", "made-up"])
@@ -185,13 +260,17 @@ def test_state_works_only_once(wipey, exchange):
     assert _stored() is None
 
 
-@pytest.mark.parametrize("authed_user", [
-    {"id": OTHER, "access_token": "xoxp-someone-else"},
-    {},
+@pytest.mark.parametrize("authed_user, team", [
+    ({"id": OTHER, "access_token": "xoxp-someone-else"}, "T1"),
+    ({}, "T1"),
+    ({"id": USER, "access_token": "xoxp-other-workspace"}, "T2"),
 ])
-def test_token_for_another_user_is_discarded(wipey, exchange, authed_user):
-    # USER started setup; someone else, or no one, signed in at Slack.
+def test_token_for_another_user_is_discarded(wipey, exchange, authed_user,
+                                             team):
+    # USER started setup; someone else, no one, or USER in another
+    # workspace signed in at Slack.
     exchange.authed_user = authed_user
+    exchange.team = team
     state = _state(_url(_setup()["view"]))
 
     assert _callback(state) == oauth.WRONG_USER
@@ -244,12 +323,20 @@ def test_expired_states_are_pruned(wipey, monkeypatch):
     assert len(main.oauth._states) == 1
 
 
-def test_passkey_lost_before_callback_stores_nothing(wipey, exchange):
+def test_restart_before_callback_stores_nothing(wipey, exchange,
+                                                monkeypatch):
     state = _state(_url(_setup()["view"]))
+    # A restart loses the cached passkey and the states together.
     main.passkeys.clear()
+    monkeypatch.setattr(main, "oauth", oauth.SlackOAuth(
+        "111.222", "client-secret", os.environ["SLACK_REDIRECT_URI"],
+        save_token=main._save_connected_token,
+        render_home=main._render_home))
 
-    assert _callback(state) == oauth.NO_PASSKEY
+    assert _callback(state) == oauth.EXPIRED
 
+    assert "restarted" in oauth.EXPIRED
+    assert exchange.calls == []
     assert _stored() is None
 
 
@@ -283,7 +370,8 @@ def test_oauth_is_off_when_a_setting_is_missing(wipey, monkeypatch,
         missing: None,
     }
     monkeypatch.setattr(main, "oauth", oauth.SlackOAuth(
-        save_token=main._save_connected_token, **settings))
+        save_token=main._save_connected_token,
+        render_home=main._render_home, **settings))
     opened = []
 
     main.home_tab(event={"user": USER})
@@ -304,7 +392,23 @@ def test_example_env_leaves_oauth_off():
         client_id=settings["SLACK_CLIENT_ID"],
         client_secret=settings["SLACK_CLIENT_SECRET"],
         redirect_uri=settings["SLACK_REDIRECT_URI"],
-        save_token=None).enabled
+        save_token=None, render_home=None).enabled
+
+
+@pytest.mark.parametrize("port, expected", [
+    (None, 3000), ("", 3000), ("8080", 8080), ("abc", None),
+    ("0", None), ("70000", None)])
+def test_oauth_port_is_read_only_when_serving(monkeypatch, port, expected):
+    if port is None:
+        monkeypatch.delenv("OAUTH_PORT", raising=False)
+    else:
+        monkeypatch.setenv("OAUTH_PORT", port)
+
+    if expected is None:
+        with pytest.raises(SystemExit, match="OAUTH_PORT"):
+            main._oauth_port()
+    else:
+        assert main._oauth_port() == expected
 
 
 def test_token_paste_still_works_with_oauth_on(wipey):
@@ -362,6 +466,19 @@ def test_unexpected_error_shows_a_page_without_user_ids(
     assert "Error finishing OAuth: OperationalError" in caplog.text
     output = capfd.readouterr()
     assert USER not in output.out + output.err + caplog.text
+
+
+def test_silent_clients_are_dropped(wipey, monkeypatch):
+    monkeypatch.setattr(oauth, "REQUEST_TIMEOUT", 0.2)
+    server = main.oauth.serve(0)
+    try:
+        with socket.create_connection(server.server_address) as silent:
+            silent.settimeout(5)
+            # The server closes the connection once its timeout passes.
+            assert silent.recv(1) == b""
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def test_redirect_page_is_served_on_localhost_and_logs_nothing(

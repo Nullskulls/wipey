@@ -1,0 +1,23 @@
+[
+  {
+    "type": "section",
+    "text": {
+      "type": "mrkdwn",
+      "text": "*Reconnect with Slack*\nIf Wipey says your token stopped working, connect again. Wipey encrypts the new token with your current passkey."
+    }
+  },
+  {
+    "type": "actions",
+    "elements": [
+      {
+        "type": "button",
+        "text": {
+          "type": "plain_text",
+          "text": "Reconnect with Slack"
+        },
+        "url": "$url",
+        "action_id": "connect_slack"
+      }
+    ]
+  }
+]
