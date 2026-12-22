@@ -2,12 +2,14 @@ import os
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs
 from urllib.parse import urlencode
 from urllib.parse import urlparse
 
 import pytest
+from dotenv import dotenv_values
 from slack_bolt.request import BoltRequest
 
 import oauth
@@ -256,6 +258,16 @@ def test_oauth_is_off_when_a_setting_is_missing(wipey, monkeypatch,
     assert "token_input" in _blocks(wipey.views[-1])
     assert respond.last["text"] == "Set up Wipey on its Home tab first."
     assert opened == []
+
+
+def test_example_env_leaves_oauth_off():
+    settings = dotenv_values(Path(__file__).parents[1] / "example.env")
+
+    assert not oauth.SlackOAuth(
+        client_id=settings["SLACK_CLIENT_ID"],
+        client_secret=settings["SLACK_CLIENT_SECRET"],
+        redirect_uri=settings["SLACK_REDIRECT_URI"],
+        save_token=None).enabled
 
 
 def test_token_paste_still_works_with_oauth_on(wipey):
