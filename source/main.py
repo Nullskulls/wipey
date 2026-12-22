@@ -242,6 +242,9 @@ def handle_submit(ack, body):
     ack()
 
     user_id = body["user"]["id"]
+    # Pressing again for the same result publishes the same view, so
+    # every press first shows this.
+    _render_home(user_id, "Checking your token…")
 
     token = (body["view"]["state"]["values"]["token_input"]
              ["plain_text_input-action"]["value"])

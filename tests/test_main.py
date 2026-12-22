@@ -113,6 +113,29 @@ def test_replace_token_keeps_the_old_token_if_the_new_one_is_rejected(
     assert "That's a bot or app token" in _texts(wipey.views[-1])
 
 
+@pytest.mark.parametrize("token, status", [
+    ("xoxp-dead", "Slack rejected that token"),
+    (TOKEN, "Token saved."),
+])
+def test_every_press_changes_the_home_tab(
+        wipey, monkeypatch, token, status):
+    def auth_test():
+        # The Home tab already says the press was received.
+        assert "Checking your token" in _texts(wipey.views[-1])
+        if token != TOKEN:
+            raise slack_error("invalid_auth")
+        return auth_ok(OWNER)
+
+    monkeypatch.setattr(wipey.slack, "auth_test", auth_test)
+
+    _sign_up(token)
+    _sign_up(token)
+
+    assert len(wipey.views) == 4
+    assert [status in _texts(view) for view in wipey.views] == [
+        False, True, False, True]
+
+
 @pytest.mark.parametrize("signed_up, owner, method, error", [
     (False, "encrypter", "encrypt_token", MemoryError()),
     (False, "db", "add_user", DATABASE_DOWN),
