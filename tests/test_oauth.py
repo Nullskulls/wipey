@@ -77,11 +77,16 @@ def _stored(user_id=USER):
     return user.encrypted_token if user else None
 
 
-def test_command_leads_a_new_user_into_setup(wipey):
-    respond = _command("5")
+@pytest.mark.parametrize("text", ["", "5"])
+def test_command_leads_a_new_user_into_setup(wipey, text):
+    respond = _command(text)
 
     actions = respond.last["blocks"][1]["elements"]
     assert [a["action_id"] for a in actions] == ["open_setup"]
+
+
+def test_help_still_shows_help_to_a_new_user(wipey):
+    assert "*Usage:*" in _command("help").last["text"]
 
 
 def test_setup_button_opens_the_passkey_modal(wipey):
