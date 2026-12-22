@@ -3,6 +3,7 @@ import json
 import db
 from pathlib import Path
 from string import Template
+from slack_sdk.errors import SlackApiError
 
 VIEWS_DIR = Path(__file__).parent / "views"
 
@@ -21,15 +22,17 @@ class RenderTemplate:
         self._cache = {}
 
     def _render_view(self, view, user_id):
-        logger.debug(f"Rendering view for {user_id}: {view}")
         try:
             self.client.views_publish(
                 user_id=user_id,
                 view=view
             )
             return True
+        except SlackApiError as e:
+            logger.error(f"Error publishing view: {e.response['error']}")
+            return False
         except Exception as e:
-            logger.error(f"Error publishing view: {e}")
+            logger.error(f"Error publishing view: {type(e).__name__}")
             return False
 
     def _get_view(self, surface, view_name, **values):
@@ -46,11 +49,25 @@ class RenderTemplate:
 
         return json.loads(raw)
 
-    def render_home_tab(self, user_id):
-        if db.methods.get_user(user_id):
-            # should be replaced with dashboard when that's created
+    def render_home_tab(self, user_id, unlocked=False, status=None):
+        if not db.methods.get_user(user_id):
             view = self._get_view("home", "onboarding")
+        elif unlocked:
+            view = self._get_view("home", "dashboard")
         else:
-            view = self._get_view("home", "onboarding")
+            view = self._get_view("home", "passkey")
+
+        if status:
+            view["blocks"].insert(
+                1, self._get_view("home", "status", status=status))
 
         return self._render_view(view, user_id)
+
+    def wipe_confirm(self, confirmation, description):
+        return self._get_view(
+            "message", "confirm",
+            description=description,
+            confirmation=confirmation)
+
+    def wipe_progress(self, status, job):
+        return self._get_view("message", "progress", status=status, job=job)

@@ -1,18 +1,27 @@
+import logging
 import os
+import threading
 import db
 from slack_bolt import App
 # from slack_bolt.oauth.oauth_settings import OAuthSettings
 from slack_bolt.adapter.socket_mode import SocketModeHandler
+from slack_sdk import WebClient
+from slack_sdk.errors import SlackApiError
+from cryptography.fernet import InvalidToken
 from dotenv import load_dotenv
 from views import RenderTemplate
 from auth import Encrypter
+from handlers import parse_target
+from jobs import NO_PASSKEY
+from jobs import USED
+from jobs import WipeJobs
 
 load_dotenv()
 
 SLACK_APP_TOKEN = os.environ.get("SLACK_APP_TOKEN")
 SLACK_BOT_TOKEN = os.environ.get("SLACK_BOT_TOKEN")
 SLACK_SIGNING_SECRET = os.environ.get("SLACK_SIGNING_SECRET")
-# USER_SCOPES = ["channels:history", "groups:history", "im:history", "mpim:history", "chat:write"] if not (set_scopes:= os.environ.get("USER_SCOPES")) else set_scopes.split(',')
+# USER_SCOPES = ["channels:history", "groups:history", "im:history", "mpim:history", "chat:write"] if not (set_scopes:= os.environ.get("USER_SCOPES")) else set_scopes.split(',')  # noqa: E501
 # CLIENT_SECRET = os.environ.get("CLIENT_SECRET")
 # CLIENT_ID = os.environ.get("CLIENT_ID")
 
@@ -24,6 +33,17 @@ SLACK_SIGNING_SECRET = os.environ.get("SLACK_SIGNING_SECRET")
 #     scopes=USER_SCOPES,
 # )
 
+HELP = (
+    "*Usage:* `/wipey <number | all | thread_link | thread_ts | help>`\n"
+    "• `/wipey 20` deletes your last 20 messages in this conversation.\n"
+    "• `/wipey all` deletes every message you have posted in this "
+    "conversation, thread replies included.\n"
+    "• `/wipey <link>` deletes your messages in a thread. The link can "
+    "point to the thread or to any message in it.\n"
+    "• `/wipey <thread_ts>` does the same for a thread in this "
+    "conversation.\n"
+    "Wipey asks you to confirm first, then deletes newest to oldest.")
+
 app = App(
     token=SLACK_BOT_TOKEN,
     signing_secret=SLACK_SIGNING_SECRET,
@@ -33,15 +53,139 @@ render_template = RenderTemplate(app.client)
 
 encrypter = Encrypter()
 
+logger = logging.getLogger(__name__)
+
+# Slack user ID -> passkey. Kept in memory only, so users enter their
+# passkey again after a restart.
+passkeys = {}
+
+# Slack user ID -> lock that keeps the stored token and the cached
+# passkey in step while a token is saved or a passkey entered.
+user_locks = {}
+user_locks_lock = threading.Lock()
+
+
+def _user_lock(user_id):
+    with user_locks_lock:
+        return user_locks.setdefault(user_id, threading.Lock())
+
+
+def _get_token(user_id):
+    with _user_lock(user_id):
+        if (passkey := passkeys.get(user_id)) is None:
+            return None
+        if not (user := db.methods.get_user(user_id)):
+            return None
+    return encrypter.decrypt_token(
+        passkey=passkey,
+        encrypted_token=user.encrypted_token)
+
+
+def _describe(target):
+    if target["mode"] == "count":
+        return (f"Delete your last {target['count']} messages in this "
+                "conversation? Thread replies aren't counted.")
+    if target["mode"] == "thread":
+        return "Delete all your messages in that thread?"
+    return (":warning: *This deletes every message you have posted in "
+            "this conversation, thread replies included.* Deleted "
+            "messages can't be recovered. Are you sure?")
+
+
+def _render_home(user_id, status=None):
+    if status is None and (result := wipes.last_result(user_id)):
+        status = f"*Last wipe:* {result}"
+    render_template.render_home_tab(
+        user_id=user_id,
+        unlocked=user_id in passkeys,
+        status=status)
+
+
+wipes = WipeJobs(
+    get_token=_get_token,
+    render_progress=render_template.wipe_progress,
+    render_home=_render_home)
+
+
+@app.error
+def handle_errors(error, body, respond):
+    # Bolt would log the error verbatim, and database errors carry the
+    # user IDs they queried.
+    logger.error(f"Error handling request: {type(error).__name__}")
+    if body.get("response_url"):
+        respond(text="Something went wrong. Try again later.",
+                replace_original=False)
+
 
 @app.command("/wipey")
-def wipe_command(ack):
+def wipe_command(ack, command, respond):
     ack()
+
+    user_id = command["user_id"]
+    text = command.get("text", "")
+
+    try:
+        target = parse_target(text, command["channel_id"])
+    except ValueError:
+        respond(f"Couldn't read `{text}`.\n{HELP}")
+        return
+
+    if target is None:
+        respond(HELP)
+    elif not db.methods.get_user(user_id):
+        respond("Set up Wipey on its Home tab first.")
+    elif user_id not in passkeys:
+        respond(NO_PASSKEY)
+    elif wipes.running(user_id):
+        respond("You already have a wipe running.")
+    else:
+        confirm_id = wipes.ask(user_id, target)
+        respond(**render_template.wipe_confirm(confirm_id, _describe(target)))
+
+
+@app.action("wipe_confirm")
+def confirm_wipe(ack, body, respond):
+    ack()
+
+    if error := wipes.confirm(
+            body["user"]["id"], body["actions"][0]["value"],
+            body["response_url"]):
+        # A new message, so the one clicked keeps its own buttons.
+        respond(text=error, replace_original=False)
+
+
+@app.action("wipe_cancel")
+def cancel_wipe(ack, body, respond):
+    ack()
+
+    if wipes.cancel(body["user"]["id"], body["actions"][0]["value"]):
+        respond(text="Cancelled. Nothing was deleted.",
+                replace_original=True)
+    else:
+        respond(text=USED, replace_original=False)
+
+
+@app.action("wipe_stop")
+def stop_wipe(ack, body, respond):
+    ack()
+
+    if not wipes.stop(body["user"]["id"], body["actions"][0]["value"],
+                      body["response_url"]):
+        respond(text="That wipe already ended.", replace_original=False)
+
+
+@app.action("wipe_refresh")
+def refresh_wipe(ack, body, respond):
+    ack()
+
+    if not wipes.refresh(body["user"]["id"], body["actions"][0]["value"],
+                         body["response_url"]):
+        respond(text="That wipe already ended.", replace_original=False)
 
 
 @app.event("app_home_opened")
 def home_tab(event):
-    render_template.render_home_tab(user_id=event["user"])
+    _render_home(user_id=event["user"])
 
 
 @app.action("submit_token")
@@ -56,15 +200,58 @@ def handle_submit(ack, body):
     passkey = (body["view"]["state"]["values"]
                ["encryption_key_input"]["encryption-action"]["value"])
 
-    if db.methods.get_user(user_id):
+    token = (token or "").strip()
+    if not token or not passkey:
+        _render_home(user_id, "Enter both your token and a passkey.")
         return
 
-    db.methods.add_user(
-        slack_user_id=user_id,
-        encrypted_token=encrypter.encrypt_token(
-            passkey=passkey,
-            token=token),
-        is_admin=False)
+    try:
+        WebClient(token=token).auth_test()
+    except SlackApiError:
+        _render_home(user_id, "Slack rejected that token. Check it and "
+                              "try again.")
+        return
+
+    encrypted_token = encrypter.encrypt_token(
+        passkey=passkey,
+        token=token)
+
+    with _user_lock(user_id):
+        if db.methods.get_user(user_id):
+            db.methods.update_user_token(user_id, encrypted_token)
+        else:
+            db.methods.add_user(
+                slack_user_id=user_id,
+                encrypted_token=encrypted_token,
+                is_admin=False)
+
+        passkeys[user_id] = passkey
+    _render_home(user_id, "Token saved.")
+
+
+@app.action("submit_passkey")
+def handle_passkey(ack, body):
+    ack()
+
+    user_id = body["user"]["id"]
+
+    passkey = (body["view"]["state"]["values"]["passkey_input"]
+               ["passkey-action"]["value"])
+
+    with _user_lock(user_id):
+        if not (user := db.methods.get_user(user_id)):
+            status = None
+        else:
+            try:
+                encrypter.decrypt_token(
+                    passkey=passkey or "",
+                    encrypted_token=user.encrypted_token)
+                passkeys[user_id] = passkey
+                status = "Unlocked."
+            except InvalidToken:
+                status = "Wrong passkey. Try again."
+
+    _render_home(user_id, status)
 
 
 if __name__ == "__main__":
