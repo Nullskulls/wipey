@@ -36,6 +36,12 @@ def test_sign_up_stores_only_ciphertext_and_caches_passkey(wipey):
     assert main.passkeys == {USER: PASSKEY}
     assert "token_input" in _blocks(wipey.views[-1])
     assert "Token saved." in _texts(wipey.views[-1])
+    assert _labels(wipey.views[-1])[0] == "User Token (xoxp-…)"
+
+
+def _labels(view):
+    return [block["label"]["text"] for block in view["blocks"]
+            if block["type"] == "input"]
 
 
 def _raise(error):
@@ -94,7 +100,7 @@ def test_sign_up_shows_why_a_token_is_rejected(
     _sign_up(token)
 
     assert db.methods.get_user(USER) is None
-    assert "token_input" in _blocks(wipey.views[-1])
+    assert _labels(wipey.views[-1])[0] == "User Token (xoxp-…)"
     assert status in _texts(wipey.views[-1])
     assert token not in json.dumps(wipey.views, ensure_ascii=False)
 

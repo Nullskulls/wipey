@@ -49,9 +49,9 @@ HELP = (
 REQUIRED_SCOPES = {"channels:history", "groups:history", "im:history",
                    "mpim:history", "chat:write"}
 
-# Printable ASCII without spaces. Anything else, such as a pasted
-# zero-width space or line break, breaks the request header, so Slack is
-# never asked.
+# Slack tokens are printable ASCII without spaces. Checking that first
+# turns pasted extras, such as a line break or zero-width space that
+# would break the request header, into a clear message.
 TOKEN_PATTERN = re.compile(r"[!-~]+")
 
 # auth.test errors that mean the token itself is bad. Anything else,

@@ -46,7 +46,7 @@ def slack_error(error, status=200, headers=None):
 
 def auth_ok(user_id, scopes=(
         "channels:history,groups:history,im:history,mpim:history,"
-        "chat:write"), **data):
+        "chat:write,identify"), **data):
     return SlackResponse(
         client=None,
         http_verb="POST",
