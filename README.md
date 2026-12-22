@@ -19,8 +19,8 @@ Wipey deletes your messages, `/me` messages, and file shares. It leaves Slack's 
 
 ## How your token is kept
 
-1. On the app's **Home tab**, submit a **user token** (`xoxp-...`) from an app made with the manifest shown there, plus a **passkey** you choose.
-2. Wipey checks the token with `auth.test`, encrypts it with your passkey (scrypt + Fernet), and stores only the ciphertext.
+1. On the app's **Home tab**, or from `/wipey`, press **Set up Wipey**, choose a **passkey**, then press **Connect with Slack** and approve Wipey. If Connect with Slack is off or your workspace blocks it, submit a **user token** (`xoxp-...`) from an app made with the manifest shown there, plus a passkey, instead.
+2. Wipey encrypts the token with your passkey (scrypt + Fernet) as soon as it gets it, and stores only the ciphertext. A pasted token is checked with `auth.test` first.
 3. The passkey lives only in Wipey's memory. After Wipey restarts, the Home tab asks for your passkey again, never your token.
 
 Wipey deletes the messages of whoever owns the token.
@@ -43,6 +43,44 @@ python main.py
 ```
 
 The `/wipey` slash command and interactivity must be enabled in the Wipey app's settings on api.slack.com (Socket Mode).
+
+## Connect with Slack
+
+Connect with Slack lets people authorize Wipey's own app instead of making their own. Socket Mode still carries every Slack event; the only web traffic is Slack's redirect back after someone approves Wipey. Add these to `.env`:
+
+```
+SLACK_CLIENT_ID=...             # Basic Information > App Credentials
+SLACK_CLIENT_SECRET=...
+SLACK_REDIRECT_URI=https://wipey.example.com/slack/oauth_redirect
+OAUTH_PORT=3000                 # optional; 3000 by default
+```
+
+If any of the first three is missing, Connect with Slack is off and the Home tab offers token pasting only. Wipey removes the client ID and secret from its environment before starting Bolt, which would otherwise switch to its own installation flow and stop using the bot token.
+
+In the Wipey app's settings on api.slack.com:
+
+1. **OAuth & Permissions > Redirect URLs**: add exactly the `SLACK_REDIRECT_URI` value.
+2. **OAuth & Permissions > User Token Scopes**: add `channels:history`, `groups:history`, `im:history`, `mpim:history`, and `chat:write`.
+
+Wipey serves the redirect path, and nothing else, on `127.0.0.1:OAUTH_PORT`. Put a reverse proxy in front of it to terminate HTTPS, for example with Caddy:
+
+```
+wipey.example.com {
+    reverse_proxy 127.0.0.1:3000
+}
+```
+
+or nginx:
+
+```
+location /slack/oauth_redirect {
+    proxy_pass http://127.0.0.1:3000;
+}
+```
+
+Turn off the proxy's access log for this path, or strip query strings from it, because Slack's redirect carries a one-time code. In Docker, run the container with `--network host` so the proxy can reach Wipey's localhost port.
+
+Members can connect without an admin unless the workspace requires app approval; they can still paste a token then. Everyone who connects shares Wipey's Slack rate limits in that workspace, so wipes running at the same time slow each other down.
 
 ## Development
 
