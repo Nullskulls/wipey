@@ -1,0 +1,27 @@
+{
+  "text": "Set up Wipey first.",
+  "blocks": [
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": "Set up Wipey first: choose a passkey, then connect your Slack account."
+      }
+    },
+    {
+      "type": "actions",
+      "elements": [
+        {
+          "type": "button",
+          "style": "primary",
+          "text": {
+            "type": "plain_text",
+            "text": "Set up Wipey"
+          },
+          "value": "open_setup",
+          "action_id": "open_setup"
+        }
+      ]
+    }
+  ]
+}
