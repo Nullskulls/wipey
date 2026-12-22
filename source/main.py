@@ -164,15 +164,17 @@ def wipe_command(ack, command, respond):
         respond(f"Couldn't read `{text}`.\n{HELP}")
         return
 
-    registered = db.methods.get_user(user_id)
-    # A bare /wipey leads a new user into setup when OAuth is on.
-    if target is None and (registered or text.strip() or not oauth.enabled):
+    # A bare /wipey leads a new user into setup when OAuth is on; help
+    # never needs the database.
+    if target is None and (text.strip() or not oauth.enabled):
         respond(HELP)
-    elif not registered:
+    elif not db.methods.get_user(user_id):
         if oauth.enabled:
             respond(**render_template.wipe_setup())
         else:
             respond("Set up Wipey on its Home tab first.")
+    elif target is None:
+        respond(HELP)
     elif user_id not in passkeys:
         respond(NO_PASSKEY)
     elif wipes.running(user_id):

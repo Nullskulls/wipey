@@ -98,6 +98,15 @@ def test_help_still_shows_help_to_a_new_user(wipey):
     assert "*Usage:*" in _command("help").last["text"]
 
 
+def test_help_needs_no_database(wipey, monkeypatch):
+    def database_down(slack_user_id):
+        raise OperationalError("SELECT", (), Exception("database is down"))
+
+    monkeypatch.setattr(db.methods, "get_user", database_down)
+
+    assert "*Usage:*" in _command("help").last["text"]
+
+
 def test_setup_button_opens_the_passkey_modal(wipey):
     opened = []
     client = SimpleNamespace(views_open=lambda **kwargs: opened.append(
