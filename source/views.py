@@ -50,7 +50,16 @@ class RenderTemplate:
         return json.loads(raw)
 
     def render_home_tab(self, user_id, unlocked=False, status=None):
-        if not db.methods.get_user(user_id):
+        try:
+            registered = db.methods.get_user(user_id)
+        except Exception:
+            # Without the database only the status can be shown.
+            if not status:
+                raise
+            return self._render_view({"type": "home", "blocks": [
+                self._get_view("home", "status", status=status)]}, user_id)
+
+        if not registered:
             view = self._get_view("home", "onboarding")
         elif unlocked:
             view = self._get_view("home", "dashboard")

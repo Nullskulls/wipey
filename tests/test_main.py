@@ -37,9 +37,13 @@ def test_sign_up_stores_only_ciphertext_and_caches_passkey(wipey):
 
 
 def _raise(error):
-    def auth_test():
+    def fail(*args, **kwargs):
         raise error
-    return auth_test
+    return fail
+
+
+DATABASE_DOWN = OperationalError(
+    "SELECT 1", {}, Exception("database is down"))
 
 
 @pytest.mark.parametrize("token, auth_test, status", [
@@ -84,6 +88,43 @@ def test_replace_token_keeps_the_old_token_if_the_new_one_is_rejected(
     assert main.encrypter.decrypt_token(PASSKEY, stored) == TOKEN
     assert main.passkeys == {USER: PASSKEY}
     assert "That's a bot or app token" in _texts(wipey.views[-1])
+
+
+@pytest.mark.parametrize("signed_up, owner, method, error", [
+    (False, "encrypter", "encrypt_token", MemoryError()),
+    (False, "db", "add_user", DATABASE_DOWN),
+    (True, "db", "update_user_token", DATABASE_DOWN),
+    (False, "db", "get_user", DATABASE_DOWN),
+])
+def test_a_failed_save_is_shown_and_changes_nothing(
+        wipey, monkeypatch, signed_up, owner, method, error):
+    if signed_up:
+        _sign_up()
+    target = main.encrypter if owner == "encrypter" else db.methods
+    monkeypatch.setattr(target, method, _raise(error))
+
+    with pytest.raises(type(error)):
+        _sign_up(passkey="new passkey")
+
+    assert "Couldn't save your token" in _texts(wipey.views[-1])
+    # Back to the class's method, to read what was stored.
+    monkeypatch.delattr(target, method)
+    assert main.passkeys == ({USER: PASSKEY} if signed_up else {})
+    if signed_up:
+        stored = db.methods.get_user(USER).encrypted_token
+        assert main.encrypter.decrypt_token(PASSKEY, stored) == TOKEN
+    else:
+        assert db.methods.get_user(USER) is None
+
+
+def test_a_rejection_is_shown_with_the_database_down(wipey, monkeypatch):
+    monkeypatch.setattr(
+        wipey.slack, "auth_test", _raise(slack_error("invalid_auth")))
+    monkeypatch.setattr(db.methods, "get_user", _raise(DATABASE_DOWN))
+
+    _sign_up("xoxp-dead")
+
+    assert "Slack rejected that token" in _texts(wipey.views[-1])
 
 
 def test_after_restart_only_the_passkey_is_asked_for(wipey):

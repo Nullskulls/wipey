@@ -247,20 +247,25 @@ def handle_submit(ack, body):
         _render_home(user_id, error)
         return
 
-    encrypted_token = encrypter.encrypt_token(
-        passkey=passkey,
-        token=token)
+    try:
+        encrypted_token = encrypter.encrypt_token(
+            passkey=passkey,
+            token=token)
 
-    with _user_lock(user_id):
-        if db.methods.get_user(user_id):
-            db.methods.update_user_token(user_id, encrypted_token)
-        else:
-            db.methods.add_user(
-                slack_user_id=user_id,
-                encrypted_token=encrypted_token,
-                is_admin=False)
+        with _user_lock(user_id):
+            if db.methods.get_user(user_id):
+                db.methods.update_user_token(user_id, encrypted_token)
+            else:
+                db.methods.add_user(
+                    slack_user_id=user_id,
+                    encrypted_token=encrypted_token,
+                    is_admin=False)
 
-        passkeys[user_id] = passkey
+            passkeys[user_id] = passkey
+    except Exception:
+        _render_home(user_id, "Couldn't save your token. Try again.")
+        # handle_errors logs the error type.
+        raise
     _render_home(user_id, "Token saved.")
 
 
