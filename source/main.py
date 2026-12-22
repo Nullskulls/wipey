@@ -54,10 +54,15 @@ REQUIRED_SCOPES = {"channels:history", "groups:history", "im:history",
 # would break the request header, into a clear message.
 TOKEN_PATTERN = re.compile(r"[!-~]+")
 
-# auth.test errors that mean the token itself is bad. Anything else,
-# such as ratelimited or a Slack outage, says nothing about the token.
+# auth.test errors that won't go away on a retry: the token is bad or
+# Slack refuses it. Others, such as ratelimited, a Slack outage, or the
+# temporary org_login_required, are worth retrying.
 AUTH_ERRORS = {"invalid_auth", "not_authed", "account_inactive",
-               "token_revoked", "token_expired"}
+               "token_revoked", "token_expired",
+               "two_factor_setup_required", "no_permission",
+               "team_access_not_granted", "access_denied",
+               "accesslimited", "ekm_access_denied",
+               "enterprise_is_restricted"}
 
 UNREACHABLE = "Slack couldn't be reached. Try again in a moment."
 

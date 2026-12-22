@@ -75,6 +75,13 @@ DATABASE_DOWN = OperationalError(
      "Slack rejected that token"),
     ("xoxp-unauthed", _raise(slack_error("not_authed")),
      "Slack rejected that token"),
+    *[(f"xoxp-{code}", _raise(slack_error(code)),
+       "Slack rejected that token") for code in (
+        "two_factor_setup_required", "no_permission",
+        "team_access_not_granted", "access_denied", "accesslimited",
+        "ekm_access_denied", "enterprise_is_restricted")],
+    ("xoxp-org-login", _raise(slack_error("org_login_required")),
+     "Slack couldn't be reached"),
     ("xoxp-offline", _raise(URLError("timed out")),
      "Slack couldn't be reached"),
     ("xoxp-limited", _raise(slack_error("ratelimited", status=429)),
