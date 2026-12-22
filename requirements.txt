@@ -1,5 +1,6 @@
 slack-bolt
 python-dotenv
-sqlalchemy
+sqlalchemy>=2.1
+psycopg[binary]
 cryptography
 slack-sdk
