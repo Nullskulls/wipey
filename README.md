@@ -74,6 +74,7 @@ or nginx:
 
 ```
 location /slack/oauth_redirect {
+    access_log off;
     proxy_pass http://127.0.0.1:3000;
 }
 ```
