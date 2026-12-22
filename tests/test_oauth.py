@@ -179,10 +179,13 @@ def test_home_tab_failure_after_saving_still_reports_success(
     assert USER not in caplog.text
 
 
-@pytest.mark.parametrize("outcome", ["denied", "failed", "wrong_user"])
+@pytest.mark.parametrize(
+    "outcome", ["denied", "failed", "network", "wrong_user"])
 def test_failures_republish_a_working_home_tab(wipey, exchange, outcome):
     if outcome == "failed":
         exchange.error = slack_error("invalid_code")
+    if outcome == "network":
+        exchange.error = TimeoutError("timed out")
     if outcome == "wrong_user":
         exchange.authed_user = {"id": OTHER, "access_token": "xoxp-other"}
     used = _state(_url(_setup()["view"]))
@@ -299,6 +302,18 @@ def test_failed_exchange_stores_nothing(wipey, exchange, caplog):
 
     assert _stored() is None
     assert "Error exchanging OAuth code: invalid_code" in caplog.text
+
+
+def test_network_error_in_exchange_logs_only_its_type(
+        wipey, exchange, caplog):
+    exchange.error = urllib.error.URLError(f"connection refused for {USER}")
+    state = _state(_url(_setup()["view"]))
+
+    assert _callback(state) == oauth.FAILED
+
+    assert _stored() is None
+    assert "Error exchanging OAuth code: URLError" in caplog.text
+    assert USER not in caplog.text
 
 
 def test_exchange_without_a_user_token_stores_nothing(wipey, exchange):

@@ -115,6 +115,11 @@ class SlackOAuth:
             logger.error(f"Error exchanging OAuth code: "
                          f"{e.response['error']}")
             return FAILED
+        except Exception as e:
+            # A network error or timeout; finish still refreshes the
+            # Home tab, since this link's state is used up.
+            logger.error(f"Error exchanging OAuth code: {type(e).__name__}")
+            return FAILED
 
         authed_user = response.get("authed_user") or {}
         team = (response.get("team") or {}).get("id")
