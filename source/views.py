@@ -50,16 +50,7 @@ class RenderTemplate:
         return json.loads(raw)
 
     def render_home_tab(self, user_id, unlocked=False, status=None):
-        try:
-            registered = db.methods.get_user(user_id)
-        except Exception:
-            # Without the database only the status can be shown.
-            if not status:
-                raise
-            return self._render_view({"type": "home", "blocks": [
-                self._get_view("home", "status", status=status)]}, user_id)
-
-        if not registered:
+        if not db.methods.get_user(user_id):
             view = self._get_view("home", "onboarding")
         elif unlocked:
             view = self._get_view("home", "dashboard")
@@ -71,6 +62,12 @@ class RenderTemplate:
                 1, self._get_view("home", "status", status=status))
 
         return self._render_view(view, user_id)
+
+    def render_home_status(self, user_id, status):
+        """Publishes a Home tab with only status, for when the database
+        can't say which view the user should see."""
+        return self._render_view({"type": "home", "blocks": [
+            self._get_view("home", "status", status=status)]}, user_id)
 
     def wipe_confirm(self, confirmation, description):
         return self._get_view(

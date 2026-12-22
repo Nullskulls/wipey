@@ -155,6 +155,14 @@ def _render_home(user_id, status=None):
         status=status)
 
 
+def _show_submit_status(user_id, status):
+    # Submit always shows its outcome, even when the database is down.
+    try:
+        _render_home(user_id, status)
+    except Exception:
+        render_template.render_home_status(user_id, status)
+
+
 wipes = WipeJobs(
     get_token=_get_token,
     render_progress=render_template.wipe_progress,
@@ -249,7 +257,7 @@ def handle_submit(ack, body):
     user_id = body["user"]["id"]
     # Pressing again for the same result publishes the same view, so
     # every press first shows this.
-    _render_home(user_id, "Checking your token…")
+    _show_submit_status(user_id, "Checking your token…")
 
     token = (body["view"]["state"]["values"]["token_input"]
              ["plain_text_input-action"]["value"])
@@ -259,11 +267,11 @@ def handle_submit(ack, body):
 
     token = (token or "").strip()
     if not token or not passkey:
-        _render_home(user_id, "Enter both your token and a passkey.")
+        _show_submit_status(user_id, "Enter both your token and a passkey.")
         return
 
     if error := _check_token(token):
-        _render_home(user_id, error)
+        _show_submit_status(user_id, error)
         return
 
     try:
@@ -282,10 +290,10 @@ def handle_submit(ack, body):
 
             passkeys[user_id] = passkey
     except Exception:
-        _render_home(user_id, "Couldn't save your token. Try again.")
+        _show_submit_status(user_id, "Couldn't save your token. Try again.")
         # handle_errors logs the error type.
         raise
-    _render_home(user_id, "Token saved.")
+    _show_submit_status(user_id, "Token saved.")
 
 
 @app.action("submit_passkey")

@@ -186,6 +186,19 @@ def test_a_rejection_is_shown_with_the_database_down(wipey, monkeypatch):
     assert "Slack rejected that token" in _texts(wipey.views[-1])
 
 
+def test_opening_home_with_the_database_down_keeps_the_tab(
+        wipey, monkeypatch):
+    monkeypatch.setattr(
+        main.wipes, "last_result", lambda user_id: "Deleted 3 messages.")
+    monkeypatch.setattr(db.methods, "get_user", _raise(DATABASE_DOWN))
+
+    # Raised to handle_errors, which logs it.
+    with pytest.raises(OperationalError):
+        main.home_tab(event={"user": USER})
+
+    assert wipey.views == []
+
+
 def test_after_restart_only_the_passkey_is_asked_for(wipey):
     _sign_up()
     main.passkeys.clear()
