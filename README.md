@@ -81,6 +81,8 @@ location /slack/oauth_redirect {
 
 Turn off the proxy's access log for this path, or strip query strings from it, because Slack's redirect carries a one-time code. In Docker, run the container with `--network host` so the proxy can reach Wipey's localhost port.
 
+Wipey asks Slack for a token in the workspace its bot token belongs to, and saves nothing if Slack returns a token for another person or workspace. If a connected token stops working, **Reconnect with Slack** on the Home tab replaces it, encrypted with the same passkey.
+
 Members can connect without an admin unless the workspace requires app approval; they can still paste a token then. Everyone who connects shares Wipey's Slack rate limits in that workspace, so wipes running at the same time slow each other down.
 
 ## Development
