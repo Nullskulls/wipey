@@ -1,6 +1,8 @@
 import json
 import threading
 import time
+from http.client import BadStatusLine
+from http.client import IncompleteRead
 from urllib.error import URLError
 
 import pytest
@@ -61,8 +63,29 @@ DATABASE_DOWN = OperationalError(
     ("xoxp-1\u200b2", _raise(UnicodeEncodeError(
         "latin-1", "\u200b", 0, 1, "ordinal not in range(256)")),
      "doesn't look like a Slack token"),
+    ("xoxp-revoked", _raise(slack_error("token_revoked")),
+     "Slack rejected that token"),
+    ("xoxp-inactive", _raise(slack_error("account_inactive")),
+     "Slack rejected that token"),
+    ("xoxp-unauthed", _raise(slack_error("not_authed")),
+     "Slack rejected that token"),
     ("xoxp-offline", _raise(URLError("timed out")),
-     "Couldn't reach Slack"),
+     "Slack couldn't be reached"),
+    ("xoxp-limited", _raise(slack_error("ratelimited", status=429)),
+     "Slack couldn't be reached"),
+    ("xoxp-outage", _raise(slack_error("internal_error", status=503)),
+     "Slack couldn't be reached"),
+    # slack_sdk's error for a 200 reply that isn't JSON, such as a
+    # proxy's HTML page.
+    ("xoxp-html", _raise(slack_error(
+        "Received a response in a non-JSON format: <html>")),
+     "Slack couldn't be reached"),
+    ("xoxp-cut", _raise(IncompleteRead(b'{"ok"')),
+     "Slack couldn't be reached"),
+    ("xoxp-garbled", _raise(BadStatusLine("")),
+     "Slack couldn't be reached"),
+    ("xoxp-partial", _raise(json.JSONDecodeError("Expecting", '{"ok', 4)),
+     "Slack couldn't be reached"),
 ])
 def test_sign_up_shows_why_a_token_is_rejected(
         wipey, monkeypatch, token, auth_test, status):

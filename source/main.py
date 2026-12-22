@@ -54,6 +54,13 @@ REQUIRED_SCOPES = {"channels:history", "groups:history", "im:history",
 # never asked.
 TOKEN_PATTERN = re.compile(r"[!-~]+")
 
+# auth.test errors that mean the token itself is bad. Anything else,
+# such as ratelimited or a Slack outage, says nothing about the token.
+AUTH_ERRORS = {"invalid_auth", "not_authed", "account_inactive",
+               "token_revoked", "token_expired"}
+
+UNREACHABLE = "Slack couldn't be reached. Try again in a moment."
+
 NOT_USER_TOKEN = ("That's a bot or app token. Wipey needs your user "
                   "token, the one that starts with `xoxp-`.")
 
@@ -115,9 +122,13 @@ def _check_token(token):
     except SlackApiError as e:
         if e.response["error"] == "not_allowed_token_type":
             return NOT_USER_TOKEN
-        return "Slack rejected that token. Check it and try again."
-    except OSError:
-        return "Couldn't reach Slack. Try again in a moment."
+        if e.response["error"] in AUTH_ERRORS:
+            return "Slack rejected that token. Check it and try again."
+        return UNREACHABLE
+    except Exception:
+        # Network errors and cut-off replies. Not logged: some carry
+        # the token.
+        return UNREACHABLE
 
     if response.get("bot_id"):
         return NOT_USER_TOKEN
