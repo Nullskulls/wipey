@@ -235,10 +235,10 @@ def _disconnect_and_show(user_id, revoke):
     try:
         status = _disconnect(user_id, revoke) or NOT_CONNECTED
     except Exception:
-        _show_submit_status(user_id, "Couldn't disconnect Wipey. Try again.")
+        _show_status(user_id, "Couldn't disconnect Wipey. Try again.")
         # handle_errors logs the error type.
         raise
-    _show_submit_status(user_id, status)
+    _show_status(user_id, status)
     return status
 
 
@@ -256,8 +256,9 @@ def _oauth_port():
     return int(port)
 
 
-def _show_submit_status(user_id, status):
-    # Submit always shows its outcome, even when the database is down.
+def _show_status(user_id, status):
+    # Token saves and disconnects always show their outcome on the Home
+    # tab, even when the database is down.
     try:
         _render_home(user_id, status)
     except Exception:
@@ -421,7 +422,7 @@ def handle_submit(ack, body):
     user_id = body["user"]["id"]
     # Pressing again for the same result publishes the same view, so
     # every press first shows this.
-    _show_submit_status(user_id, "Checking your token…")
+    _show_status(user_id, "Checking your token…")
 
     token = (body["view"]["state"]["values"]["token_input"]
              ["plain_text_input-action"]["value"])
@@ -431,11 +432,11 @@ def handle_submit(ack, body):
 
     token = (token or "").strip()
     if not token or not passkey:
-        _show_submit_status(user_id, "Enter both your token and a passkey.")
+        _show_status(user_id, "Enter both your token and a passkey.")
         return
 
     if error := _check_token(token):
-        _show_submit_status(user_id, error)
+        _show_status(user_id, error)
         return
 
     try:
@@ -447,10 +448,10 @@ def handle_submit(ack, body):
             _store_token(user_id, encrypted_token)
             passkeys[user_id] = passkey
     except Exception:
-        _show_submit_status(user_id, "Couldn't save your token. Try again.")
+        _show_status(user_id, "Couldn't save your token. Try again.")
         # handle_errors logs the error type.
         raise
-    _show_submit_status(user_id, "Token saved.")
+    _show_status(user_id, "Token saved.")
 
 
 @app.action("submit_passkey")
@@ -519,7 +520,7 @@ def tokens_revoked(event):
         # Also sent after a disconnect revokes the token, which already
         # deleted the user and shows its own status.
         if _disconnect(user_id, revoke=False):
-            _show_submit_status(user_id, REVOKED)
+            _show_status(user_id, REVOKED)
 
 
 if __name__ == "__main__":
