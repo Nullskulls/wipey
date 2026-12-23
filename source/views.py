@@ -91,6 +91,22 @@ class RenderTemplate:
     def wipe_setup(self):
         return self._get_view("message", "setup")
 
+    def disconnect_confirm(self, confirmation, locked=None):
+        """locked, when Wipey can't revoke the token, replaces the box
+        that offers to."""
+        return self._disconnect("message", confirmation, locked)
+
+    def disconnect_modal(self, confirmation, locked=None):
+        return self._disconnect("modal", confirmation, locked)
+
+    def _disconnect(self, surface, confirmation, locked):
+        view = self._get_view(
+            surface, "disconnect", confirmation=confirmation)
+        if locked:
+            view["blocks"][1] = self._get_view(
+                "home", "status", status=locked)
+        return view
+
     def setup_modal(self):
         return self._get_view("modal", "setup")
 

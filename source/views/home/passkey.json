@@ -33,6 +33,23 @@
           "action_id": "submit_passkey"
         }
       ]
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": "*Forgot your passkey?*\nDisconnect Wipey to delete your saved token, then set it up again."
+      },
+      "accessory": {
+        "type": "button",
+        "style": "danger",
+        "text": {
+          "type": "plain_text",
+          "text": "Disconnect"
+        },
+        "value": "open_disconnect",
+        "action_id": "open_disconnect"
+      }
     }
   ]
 }

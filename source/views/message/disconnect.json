@@ -1,0 +1,75 @@
+{
+  "text": "Disconnect Wipey?",
+  "blocks": [
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": "*Disconnect Wipey?* Wipey deletes your saved token, forgets your passkey, and stops any wipe you have running. Your messages stay as they are, and you can set up Wipey again later.\n\nRevoking the token also stops it working in any app you copied it from. Wipey has to be unlocked to revoke it."
+      }
+    },
+    {
+      "type": "input",
+      "block_id": "disconnect_revoke_input",
+      "optional": true,
+      "element": {
+        "type": "checkboxes",
+        "action_id": "disconnect-revoke-action",
+        "options": [
+          {
+            "text": {
+              "type": "plain_text",
+              "text": "Also revoke the token in Slack"
+            },
+            "description": {
+              "type": "plain_text",
+              "text": "Leave this off to keep using the token in another app."
+            },
+            "value": "revoke"
+          }
+        ],
+        "initial_options": [
+          {
+            "text": {
+              "type": "plain_text",
+              "text": "Also revoke the token in Slack"
+            },
+            "description": {
+              "type": "plain_text",
+              "text": "Leave this off to keep using the token in another app."
+            },
+            "value": "revoke"
+          }
+        ]
+      },
+      "label": {
+        "type": "plain_text",
+        "text": "Slack token"
+      }
+    },
+    {
+      "type": "actions",
+      "elements": [
+        {
+          "type": "button",
+          "style": "danger",
+          "text": {
+            "type": "plain_text",
+            "text": "Disconnect"
+          },
+          "value": "$confirmation",
+          "action_id": "disconnect_confirm"
+        },
+        {
+          "type": "button",
+          "text": {
+            "type": "plain_text",
+            "text": "Cancel"
+          },
+          "value": "$confirmation",
+          "action_id": "disconnect_cancel"
+        }
+      ]
+    }
+  ]
+}

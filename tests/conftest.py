@@ -81,9 +81,14 @@ class FakeSlack:
         self.fail = set(fail)
         self.deleted = []
         self.on_delete = None
+        self.revokes = 0
 
     def auth_test(self):
         return auth_ok(self.owner)
+
+    def auth_revoke(self):
+        self.revokes += 1
+        return {"ok": True, "revoked": True}
 
     def conversations_history(self, channel, cursor=None, limit=None):
         return self._page(self.history, cursor)
@@ -191,6 +196,7 @@ def wipey(monkeypatch):
     monkeypatch.setattr(main.wipes, "_run", run_and_record)
     finished.clear()
     main.passkeys.clear()
+    main.disconnects.clear()
     main.wipes._confirmations.clear()
     main.wipes._jobs.clear()
     main.wipes._last_results.clear()

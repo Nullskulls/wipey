@@ -46,6 +46,10 @@ class _WipeJob:
         self.total = None
         self.result = None
         self.milestones = set()
+        # Set once the result is reported.
+        self.done = threading.Event()
+        # Whether Stop ended the wipe before it deleted everything.
+        self.cut_short = False
 
 
 class WipeJobs:
@@ -125,6 +129,20 @@ class WipeJobs:
             del self._confirmations[user_id]
             return True
 
+    def end(self, user_id):
+        """Drops the user's confirmation and stops their running wipe,
+        which first finishes the message it is deleting. Returns that
+        wipe, or None."""
+        with self._lock:
+            self._confirmations.pop(user_id, None)
+            # done, unlike running(), covers a wipe still reporting its
+            # result.
+            job = self._jobs.get(user_id)
+            if job is None or job.done.is_set():
+                return None
+        job.stop.set()
+        return job
+
     def stop(self, user_id, job_id, response_url):
         """Stops the job; False if it isn't the user's current job."""
         if not (job := self._own_job(user_id, job_id)):
@@ -165,6 +183,10 @@ class WipeJobs:
     def _wipe(self, job, user_id, target):
         self._report(job)
         if not (token := self._get_token(user_id)):
+            # Stopped by a disconnect, which also deleted the token.
+            if job.stop.is_set():
+                job.cut_short = True
+                return "Stopped. Nothing was deleted."
             return NO_PASSKEY
 
         user_app = WebClient(token=token)
@@ -174,6 +196,7 @@ class WipeJobs:
         timestamps, job.skipped = self._message_handler.fetch_messages(
             user_app, target, owner_id, job.stop)
         if job.stop.is_set():
+            job.cut_short = True
             return "Stopped. Nothing was deleted."
         if not timestamps and not job.skipped:
             return "Found none of your messages there."
@@ -185,6 +208,7 @@ class WipeJobs:
         self._message_handler.wipe(
             user_app, target["channel"], timestamps, job.stop,
             lambda deleted, failed: self._progress(job, deleted, failed))
+        job.cut_short = job.deleted + job.failed < job.total
         return _summary(job)
 
     def _progress(self, job, deleted, failed):
@@ -197,6 +221,7 @@ class WipeJobs:
         self._last_results[job.user_id] = result
         job.result = result
         self._report(job)
+        job.done.set()
 
     def _report(self, job, response_url=None):
         with job.lock:

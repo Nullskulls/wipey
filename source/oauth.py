@@ -30,6 +30,8 @@ DENIED = ("Slack didn't connect Wipey. Open Wipey's Home tab in Slack to "
 WRONG_USER = ("You signed in to Slack as a different person or workspace "
               "from the one that started setup, so Wipey saved nothing. "
               "Start again from Wipey's Home tab.")
+DISCONNECTED = ("Wipey was disconnected before Slack finished, so it saved "
+                "nothing. Start again from Wipey's Home tab.")
 FAILED = ("Slack couldn't finish connecting Wipey. Open Wipey's Home tab "
           "in Slack and start again.")
 BROKEN = "Something went wrong. Try again later."
@@ -45,7 +47,8 @@ class SlackOAuth:
     """Connect with Slack: trades OAuth v2 codes for user tokens.
 
     Each token goes straight to save_token(user_id, token), which
-    encrypts it with the user's cached passkey. render_home(user_id,
+    encrypts it with the user's cached passkey and returns False when
+    there is none, after a disconnect or a revoke. render_home(user_id,
     status) republishes their Home tab once the redirect is handled.
     team is the ID of the workspace tokens must be for.
     """
@@ -130,12 +133,17 @@ class SlackOAuth:
             return WRONG_USER
         if not (token := authed_user.get("access_token")):
             return FAILED
-        self._save_token(user_id, token)
+        if not self._save_token(user_id, token):
+            return DISCONNECTED
+        self.forget(user_id)
+        return CONNECTED
+
+    def forget(self, user_id):
+        """Drops user_id's unused authorize links."""
         with self._lock:
             self._states = {
                 s: entry for s, entry in self._states.items()
                 if entry[0] != user_id}
-        return CONNECTED
 
     def serve(self, port):
         """Serves the redirect URL on localhost from a daemon thread."""
