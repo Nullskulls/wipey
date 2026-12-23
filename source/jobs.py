@@ -48,6 +48,8 @@ class _WipeJob:
         self.milestones = set()
         # Set once the result is reported.
         self.done = threading.Event()
+        # Whether Stop ended the wipe before it deleted everything.
+        self.cut_short = False
 
 
 class WipeJobs:
@@ -183,6 +185,7 @@ class WipeJobs:
         if not (token := self._get_token(user_id)):
             # Stopped by a disconnect, which also deleted the token.
             if job.stop.is_set():
+                job.cut_short = True
                 return "Stopped. Nothing was deleted."
             return NO_PASSKEY
 
@@ -193,6 +196,7 @@ class WipeJobs:
         timestamps, job.skipped = self._message_handler.fetch_messages(
             user_app, target, owner_id, job.stop)
         if job.stop.is_set():
+            job.cut_short = True
             return "Stopped. Nothing was deleted."
         if not timestamps and not job.skipped:
             return "Found none of your messages there."
@@ -204,6 +208,7 @@ class WipeJobs:
         self._message_handler.wipe(
             user_app, target["channel"], timestamps, job.stop,
             lambda deleted, failed: self._progress(job, deleted, failed))
+        job.cut_short = job.deleted + job.failed < job.total
         return _summary(job)
 
     def _progress(self, job, deleted, failed):

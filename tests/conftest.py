@@ -196,6 +196,7 @@ def wipey(monkeypatch):
     monkeypatch.setattr(main.wipes, "_run", run_and_record)
     finished.clear()
     main.passkeys.clear()
+    main.disconnects.clear()
     main.wipes._confirmations.clear()
     main.wipes._jobs.clear()
     main.wipes._last_results.clear()

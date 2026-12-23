@@ -1,6 +1,7 @@
 {
   "type": "modal",
   "callback_id": "wipey_disconnect",
+  "private_metadata": "$confirmation",
   "title": {
     "type": "plain_text",
     "text": "Disconnect Wipey"

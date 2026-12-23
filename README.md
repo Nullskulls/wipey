@@ -28,9 +28,9 @@ Wipey deletes the messages of whoever owns the token.
 
 ## Disconnecting
 
-**Disconnect** on the Home tab, or `/wipey disconnect`, asks you to confirm, then deletes your saved token, forgets your passkey and any unused Connect with Slack link, and stops a running wipe after the message it is deleting. The confirmation's **Also revoke the token in Slack** box, ticked by default, also calls `auth.revoke`, which stops the token working in any app it came from. Revoking needs Wipey to be unlocked; if it is locked or the revoke fails, Wipey still deletes the token and says it couldn't revoke it.
+**Disconnect** on the Home tab, or `/wipey disconnect`, asks you to confirm, then deletes your saved token, forgets your passkey and any unused Connect with Slack link, and stops a running wipe after the message it is deleting. Each confirmation works once, and a newer one replaces it. When Wipey is unlocked, the confirmation's **Also revoke the token in Slack** box, ticked by default, also calls `auth.revoke`, which stops the token working in any app it came from. A token Slack already treats as revoked counts as revoked. If Slack doesn't confirm the revoke, Wipey still deletes the token and says how to revoke it yourself, as a locked Wipey's confirmation does instead of offering the box: under **Tools & settings > Manage apps** in Slack, or **OAuth & Permissions > Revoke Tokens** on api.slack.com/apps for your own app.
 
-If a token Wipey got through Connect with Slack is revoked on Slack's side, such as from the workspace's app management page, Slack sends `tokens_revoked` and Wipey deletes that token on its own. Slack doesn't tell Wipey about pasted tokens, which belong to the user's own app.
+When a token Wipey got through Connect with Slack is revoked on Slack's side, Slack sends `tokens_revoked`. Wipey can't tell a pasted token from a connected one, so if your passkey is cached it first checks the stored token with `auth.test` and keeps it if it still works. If Wipey is locked it can't check, so it removes the token it held and says so; reconnect or paste a token again to keep using Wipey. Slack doesn't tell Wipey about pasted tokens being revoked, since they belong to your own app.
 
 ## Setup
 

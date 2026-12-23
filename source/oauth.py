@@ -30,8 +30,8 @@ DENIED = ("Slack didn't connect Wipey. Open Wipey's Home tab in Slack to "
 WRONG_USER = ("You signed in to Slack as a different person or workspace "
               "from the one that started setup, so Wipey saved nothing. "
               "Start again from Wipey's Home tab.")
-DISCONNECTED = ("You disconnected Wipey before Slack finished, so Wipey "
-                "saved nothing. Start again from Wipey's Home tab.")
+DISCONNECTED = ("Wipey was disconnected before Slack finished, so it saved "
+                "nothing. Start again from Wipey's Home tab.")
 FAILED = ("Slack couldn't finish connecting Wipey. Open Wipey's Home tab "
           "in Slack and start again.")
 BROKEN = "Something went wrong. Try again later."
@@ -48,7 +48,7 @@ class SlackOAuth:
 
     Each token goes straight to save_token(user_id, token), which
     encrypts it with the user's cached passkey and returns False when
-    there is none, after a disconnect. render_home(user_id,
+    there is none, after a disconnect or a revoke. render_home(user_id,
     status) republishes their Home tab once the redirect is handled.
     team is the ID of the workspace tokens must be for.
     """

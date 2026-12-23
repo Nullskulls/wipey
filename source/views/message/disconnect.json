@@ -57,7 +57,7 @@
             "type": "plain_text",
             "text": "Disconnect"
           },
-          "value": "disconnect_confirm",
+          "value": "$confirmation",
           "action_id": "disconnect_confirm"
         },
         {
@@ -66,7 +66,7 @@
             "type": "plain_text",
             "text": "Cancel"
           },
-          "value": "disconnect_cancel",
+          "value": "$confirmation",
           "action_id": "disconnect_cancel"
         }
       ]
