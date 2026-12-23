@@ -1,0 +1,33 @@
+[
+  {
+    "type": "section",
+    "text": {
+      "type": "mrkdwn",
+      "text": "*Set up Wipey*\nChoose a passkey, then connect your Slack account. Wipey stores your token encrypted with the passkey."
+    }
+  },
+  {
+    "type": "actions",
+    "elements": [
+      {
+        "type": "button",
+        "style": "primary",
+        "text": {
+          "type": "plain_text",
+          "text": "Set up Wipey"
+        },
+        "value": "open_setup",
+        "action_id": "open_setup"
+      }
+    ]
+  },
+  {
+    "type": "context",
+    "elements": [
+      {
+        "type": "mrkdwn",
+        "text": "If your workspace blocks apps, paste a user token from your own Slack app below instead."
+      }
+    ]
+  }
+]

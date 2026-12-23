@@ -4,7 +4,6 @@ import re
 import threading
 import db
 from slack_bolt import App
-# from slack_bolt.oauth.oauth_settings import OAuthSettings
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
@@ -16,23 +15,19 @@ from handlers import parse_target
 from jobs import NO_PASSKEY
 from jobs import USED
 from jobs import WipeJobs
+from oauth import SlackOAuth
 
 load_dotenv()
 
 SLACK_APP_TOKEN = os.environ.get("SLACK_APP_TOKEN")
 SLACK_BOT_TOKEN = os.environ.get("SLACK_BOT_TOKEN")
 SLACK_SIGNING_SECRET = os.environ.get("SLACK_SIGNING_SECRET")
-# USER_SCOPES = ["channels:history", "groups:history", "im:history", "mpim:history", "chat:write"] if not (set_scopes:= os.environ.get("USER_SCOPES")) else set_scopes.split(',')  # noqa: E501
-# CLIENT_SECRET = os.environ.get("CLIENT_SECRET")
-# CLIENT_ID = os.environ.get("CLIENT_ID")
-
-# for a later day
-
-# oauth_settings = OAuthSettings(
-#     client_id=CLIENT_ID,
-#     client_secret=CLIENT_SECRET,
-#     scopes=USER_SCOPES,
-# )
+# Bolt switches to its own OAuth installation flow when it finds these
+# two in the environment, and then drops the bot token, so Wipey takes
+# them out before creating the app.
+SLACK_CLIENT_ID = os.environ.pop("SLACK_CLIENT_ID", None)
+SLACK_CLIENT_SECRET = os.environ.pop("SLACK_CLIENT_SECRET", None)
+SLACK_REDIRECT_URI = os.environ.get("SLACK_REDIRECT_URI")
 
 HELP = (
     "*Usage:* `/wipey <number | all | thread_link | thread_ts | help>`\n"
@@ -152,7 +147,35 @@ def _render_home(user_id, status=None):
     render_template.render_home_tab(
         user_id=user_id,
         unlocked=user_id in passkeys,
-        status=status)
+        status=status,
+        connect=oauth.start if oauth.enabled else None)
+
+
+def _store_token(user_id, encrypted_token):
+    # Callers hold the user's lock.
+    if db.methods.get_user(user_id):
+        db.methods.update_user_token(user_id, encrypted_token)
+    else:
+        db.methods.add_user(
+            slack_user_id=user_id,
+            encrypted_token=encrypted_token,
+            is_admin=False)
+
+
+def _save_connected_token(user_id, token):
+    # Every state belongs to a user whose passkey is cached, and both
+    # live in memory, so a restart loses them together.
+    with _user_lock(user_id):
+        _store_token(user_id, encrypter.encrypt_token(
+            passkey=passkeys[user_id],
+            token=token))
+
+
+def _oauth_port():
+    port = os.environ.get("OAUTH_PORT") or "3000"
+    if not port.isdigit() or not 0 < int(port) < 65536:
+        raise SystemExit("OAUTH_PORT must be a port number, such as 3000.")
+    return int(port)
 
 
 def _show_submit_status(user_id, status):
@@ -167,6 +190,17 @@ wipes = WipeJobs(
     get_token=_get_token,
     render_progress=render_template.wipe_progress,
     render_home=_render_home)
+
+oauth = SlackOAuth(
+    client_id=SLACK_CLIENT_ID,
+    client_secret=SLACK_CLIENT_SECRET,
+    redirect_uri=SLACK_REDIRECT_URI,
+    save_token=_save_connected_token,
+    render_home=_render_home)
+# Wipey's bot token serves one workspace, which every command and Home
+# tab event comes from.
+if oauth.enabled:
+    oauth.team = app.client.auth_test()["team_id"]
 
 
 @app.error
@@ -192,10 +226,17 @@ def wipe_command(ack, command, respond):
         respond(f"Couldn't read `{text}`.\n{HELP}")
         return
 
-    if target is None:
+    # A bare /wipey leads a new user into setup when OAuth is on; help
+    # never needs the database.
+    if target is None and (text.strip() or not oauth.enabled):
         respond(HELP)
     elif not db.methods.get_user(user_id):
-        respond("Set up Wipey on its Home tab first.")
+        if oauth.enabled:
+            respond(**render_template.wipe_setup())
+        else:
+            respond("Set up Wipey on its Home tab first.")
+    elif target is None:
+        respond(HELP)
     elif user_id not in passkeys:
         respond(NO_PASSKEY)
     elif wipes.running(user_id):
@@ -250,6 +291,44 @@ def home_tab(event):
     _render_home(user_id=event["user"])
 
 
+@app.action("open_setup")
+def open_setup(ack, body, client):
+    ack()
+
+    if oauth.enabled:
+        client.views_open(
+            trigger_id=body["trigger_id"],
+            view=render_template.setup_modal())
+
+
+@app.view("wipey_setup")
+def handle_setup(ack, body):
+    user_id = body["user"]["id"]
+
+    passkey = (body["view"]["state"]["values"]["setup_passkey_input"]
+               ["setup-passkey-action"]["value"])
+
+    with _user_lock(user_id):
+        if db.methods.get_user(user_id):
+            # A new passkey would no longer decrypt the stored token.
+            ack(response_action="errors", errors={
+                "setup_passkey_input": "Wipey is already set up. Enter "
+                                       "your passkey on its Home tab."})
+            return
+        passkeys[user_id] = passkey
+
+    ack(response_action="update",
+        view=render_template.connect_modal(oauth.start(user_id)))
+    _render_home(user_id)
+
+
+@app.action("connect_slack")
+def connect_slack(ack):
+    # The button opens Slack's authorize page; Slack still sends the
+    # click here.
+    ack()
+
+
 @app.action("submit_token")
 def handle_submit(ack, body):
     ack()
@@ -274,26 +353,14 @@ def handle_submit(ack, body):
         _show_submit_status(user_id, error)
         return
 
-    try:
-        encrypted_token = encrypter.encrypt_token(
-            passkey=passkey,
-            token=token)
+    encrypted_token = encrypter.encrypt_token(
+        passkey=passkey,
+        token=token)
 
-        with _user_lock(user_id):
-            if db.methods.get_user(user_id):
-                db.methods.update_user_token(user_id, encrypted_token)
-            else:
-                db.methods.add_user(
-                    slack_user_id=user_id,
-                    encrypted_token=encrypted_token,
-                    is_admin=False)
-
-            passkeys[user_id] = passkey
-    except Exception:
-        _show_submit_status(user_id, "Couldn't save your token. Try again.")
-        # handle_errors logs the error type.
-        raise
-    _show_submit_status(user_id, "Token saved.")
+    with _user_lock(user_id):
+        _store_token(user_id, encrypted_token)
+        passkeys[user_id] = passkey
+    _render_home(user_id, "Token saved.")
 
 
 @app.action("submit_passkey")
@@ -322,5 +389,7 @@ def handle_passkey(ack, body):
 
 
 if __name__ == "__main__":
+    if oauth.enabled:
+        oauth.serve(_oauth_port())
     socket_mode_handler = SocketModeHandler(app=app, app_token=SLACK_APP_TOKEN)
     socket_mode_handler.start()

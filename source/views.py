@@ -49,11 +49,21 @@ class RenderTemplate:
 
         return json.loads(raw)
 
-    def render_home_tab(self, user_id, unlocked=False, status=None):
+    def render_home_tab(self, user_id, unlocked=False, status=None,
+                        connect=None):
+        """connect, when OAuth is on, returns a user's authorize URL."""
         if not db.methods.get_user(user_id):
             view = self._get_view("home", "onboarding")
+            if connect and unlocked:
+                view["blocks"][1:1] = self._get_view(
+                    "home", "connect", url=connect(user_id))
+            elif connect:
+                view["blocks"][1:1] = self._get_view("home", "setup")
         elif unlocked:
             view = self._get_view("home", "dashboard")
+            if connect:
+                view["blocks"][1:1] = self._get_view(
+                    "home", "reconnect", url=connect(user_id))
         else:
             view = self._get_view("home", "passkey")
 
@@ -77,3 +87,12 @@ class RenderTemplate:
 
     def wipe_progress(self, status, job):
         return self._get_view("message", "progress", status=status, job=job)
+
+    def wipe_setup(self):
+        return self._get_view("message", "setup")
+
+    def setup_modal(self):
+        return self._get_view("modal", "setup")
+
+    def connect_modal(self, url):
+        return self._get_view("modal", "connect", url=url)

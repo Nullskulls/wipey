@@ -24,6 +24,10 @@ os.environ["DATABASE_URL"] = f"sqlite:///{(_tmp / 'main.db').as_posix()}"
 os.environ["SLACK_BOT_TOKEN"] = "xoxb-test"
 os.environ["SLACK_SIGNING_SECRET"] = "test-secret"
 os.environ["SLACK_APP_TOKEN"] = "xapp-test"
+os.environ["SLACK_CLIENT_ID"] = "111.222"
+os.environ["SLACK_CLIENT_SECRET"] = "client-secret"
+os.environ["SLACK_REDIRECT_URI"] = (
+    "https://wipey.example.com/slack/oauth_redirect")
 
 
 @event.listens_for(Pool, "connect")
@@ -190,6 +194,7 @@ def wipey(monkeypatch):
     main.wipes._confirmations.clear()
     main.wipes._jobs.clear()
     main.wipes._last_results.clear()
+    main.oauth._states.clear()
     if db.methods.get_user(USER):
         db.methods.delete_user(USER)
 
