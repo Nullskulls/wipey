@@ -4,3 +4,4 @@ sqlalchemy>=2.1
 psycopg[binary]
 cryptography
 slack-sdk
+zxcvbn>=4.5.0

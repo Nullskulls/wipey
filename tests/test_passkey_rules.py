@@ -1,8 +1,11 @@
 import random
 import string
+import threading
+import time
 from types import SimpleNamespace
 
 import pytest
+from zxcvbn import matching
 
 from conftest import PASSKEY
 from conftest import TOKEN
@@ -18,14 +21,17 @@ from passkey_rules import passkey_problem
 SHORT = "Use at least 12 characters."
 LONG = "Use at most 256 characters."
 COMMON = "That's a common password. Pick something less guessable."
-OWN_NAME = ("That's your Slack ID or username. Pick something less "
-            "guessable.")
+OWN_NAME = ("That's your Slack ID or a name of yours. Pick something "
+            "less guessable.")
+GUESSABLE = "That's too easy to guess. Try a few random words instead."
+INVISIBLE = "Remove invisible characters, such as zero-width spaces."
 HINT = "Use at least 12 characters. A few random words work well."
 # A random passkey at the cap, the same on every run.
 AT_CAP = "".join(random.Random(0).choices(
     string.ascii_letters + string.digits, k=256))
 SLACK_USER = {"id": USER, "username": "jordan.mcallister",
-              "name": "jmcallister.design"}
+              "name": "jmcallister.design",
+              "display_name": "Jordan from Design"}
 
 
 @pytest.mark.parametrize("passkey, problem", [
@@ -46,6 +52,33 @@ SLACK_USER = {"id": USER, "username": "jordan.mcallister",
     ("jordan.mcallister", OWN_NAME),
     (" JORDAN.McAllister ", OWN_NAME),
     ("JMcAllister.Design", OWN_NAME),
+    ("@jordan.mcallister", OWN_NAME),
+    ("jordan from design", OWN_NAME),
+    # Common words with padding, substitutions, or repeats, which the
+    # list of long passwords alone missed.
+    ("password123456", GUESSABLE),
+    ("letmein12345", GUESSABLE),
+    ("P@ssw0rd1234", GUESSABLE),
+    ("wipeywipeywipey", GUESSABLE),
+    ("qwertyuiop-zxcv", GUESSABLE),
+    ("abcdefghijklmnopq", GUESSABLE),
+    # The user's own names and Wipey's, with padding. zxcvbn alone
+    # rates both strong.
+    ("jordan.mcallister99", GUESSABLE),
+    ("wipeywipey2026", GUESSABLE),
+    # A leaked password zxcvbn alone rates strong.
+    ("woodernships", COMMON),
+    ("correct horse battery staple", None),
+    ("piovpvnimgro", None),
+    ("mN42Pb87yBhpDW_0wQ2ZUQ", None),
+    # 6 characters, though 12 once lowercased.
+    ("\u0130" * 6, SHORT),
+    ("kettle-river\u200b", INVISIBLE),
+    ("kettle\u200b-river", INVISIBLE),
+    ("\u200bkettle-rive", INVISIBLE),
+    # A strong start is enough; only it is scored.
+    (AT_CAP[:72] + "a" * 100, None),
+    ("a" * 72 + AT_CAP[:100], GUESSABLE),
 ])
 def test_rules(passkey, problem):
     assert passkey_problem(passkey, SLACK_USER) == problem
@@ -57,9 +90,54 @@ def test_slack_id_is_refused_when_long_enough():
         "w0123456789ab", {"id": "W0123456789AB"}) == OWN_NAME
 
 
+def test_names_slack_sends_with_an_at_sign_match_without_it():
+    assert passkey_problem(
+        "kettle-river-x", {"id": USER, "display_name": "@kettle-river-x"}
+    ) == OWN_NAME
+
+
 def test_missing_username_and_name_are_ignored():
     assert passkey_problem(
         "kettle-river", {"id": USER, "username": None}) is None
+
+
+def test_checks_at_once_score_against_their_own_names(monkeypatch):
+    # zxcvbn keeps the names in module state. Holds the first check
+    # inside zxcvbn until the second sets its names, or for a second.
+    other_named = threading.Event()
+    real_build = matching.build_ranked_dict
+    real_omnimatch = matching.omnimatch
+
+    def build(names):
+        ranked = real_build(names)
+        if "uother" in names:
+            other_named.set()
+        return ranked
+
+    held = []
+
+    def omnimatch(*args, **kwargs):
+        if threading.current_thread().name == "first" and not held:
+            held.append(True)
+            if other_named.wait(1):
+                # Lets the second check store its names.
+                time.sleep(0.1)
+        return real_omnimatch(*args, **kwargs)
+
+    monkeypatch.setattr(matching, "build_ranked_dict", build)
+    monkeypatch.setattr(matching, "omnimatch", omnimatch)
+    results = {}
+    first = threading.Thread(name="first", target=lambda: results.update(
+        first=passkey_problem("jordan.mcallister99", SLACK_USER)))
+    second = threading.Thread(target=lambda: results.update(
+        second=passkey_problem("kettle-river", {"id": "UOTHER"})))
+    first.start()
+    time.sleep(0.1)
+    second.start()
+    first.join(5)
+    second.join(5)
+
+    assert results == {"first": GUESSABLE, "second": None}
 
 
 def _choose(passkey, user=SLACK_USER):
