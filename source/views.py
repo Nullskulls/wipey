@@ -73,6 +73,12 @@ class RenderTemplate:
 
         return self._render_view(view, user_id)
 
+    def render_home_status(self, user_id, status):
+        """Publishes a Home tab with only status, for when the database
+        can't say which view the user should see."""
+        return self._render_view({"type": "home", "blocks": [
+            self._get_view("home", "status", status=status)]}, user_id)
+
     def wipe_confirm(self, confirmation, description):
         return self._get_view(
             "message", "confirm",
