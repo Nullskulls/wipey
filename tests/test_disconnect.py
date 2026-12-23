@@ -633,7 +633,8 @@ def test_disconnect_waits_for_a_token_save(wipey, monkeypatch, disconnect):
         disconnect_done.wait(1)
 
     monkeypatch.setattr(db.methods, "update_user_token", update)
-    save = threading.Thread(target=_sign_up, kwargs={"passkey": "new"})
+    save = threading.Thread(
+        target=_sign_up, kwargs={"passkey": "another passkey"})
     save.start()
     assert saving.wait(5)
 
@@ -655,8 +656,8 @@ def test_disconnect_waits_for_a_token_save(wipey, monkeypatch, disconnect):
     else:
         # The event ran after the save, and kept the working token.
         stored = db.methods.get_user(USER).encrypted_token
-        assert main.encrypter.decrypt_token("new", stored) == TOKEN
-        assert main.passkeys == {USER: "new"}
+        assert main.encrypter.decrypt_token("another passkey", stored) == TOKEN
+        assert main.passkeys == {USER: "another passkey"}
 
 
 def _revoke_event(oauth_users, bot_users=()):
@@ -936,7 +937,7 @@ def test_a_token_checked_during_a_disconnect_isnt_saved(
 
     monkeypatch.setattr(wipey.slack, "auth_test", auth_test)
     replacing = threading.Thread(
-        target=_sign_up, kwargs={"passkey": "new"})
+        target=_sign_up, kwargs={"passkey": "another passkey"})
     replacing.start()
     assert checking.wait(5)
 
@@ -956,7 +957,7 @@ def test_a_disconnect_while_checking_is_shown_isnt_missed(
         monkeypatch, wipey, "Checking your token",
         lambda: _submit(modal, revoke=False))
 
-    _sign_up(passkey="new")
+    _sign_up(passkey="another passkey")
     hooked[0].join(5)
 
     assert _is_gone()

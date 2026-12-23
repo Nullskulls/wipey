@@ -118,7 +118,7 @@ def test_replace_token_keeps_the_old_token_if_the_new_one_is_rejected(
     monkeypatch.setattr(
         wipey.slack, "auth_test", lambda: auth_ok(OWNER, bot_id="B1"))
 
-    _sign_up("xoxb-bot", passkey="new passkey")
+    _sign_up("xoxb-bot", passkey="another passkey")
 
     stored = db.methods.get_user(USER).encrypted_token
     assert main.encrypter.decrypt_token(PASSKEY, stored) == TOKEN
@@ -163,7 +163,7 @@ def test_a_failed_save_is_shown_and_changes_nothing(
     monkeypatch.setattr(target, method, _raise(error))
 
     with pytest.raises(type(error)):
-        _sign_up(passkey="new passkey")
+        _sign_up(passkey="another passkey")
 
     assert "Couldn't save your token" in _texts(wipey.views[-1])
     # Back to the class's method, to read what was stored.
@@ -255,11 +255,12 @@ def test_concurrent_token_saves_keep_cache_and_database_in_step(
 
     def save(passkey):
         _sign_up(passkey=passkey)
-        if passkey == "second":
+        if passkey == "second passkey":
             second_done.set()
 
-    first = threading.Thread(target=save, args=("first",), name="first")
-    second = threading.Thread(target=save, args=("second",))
+    first = threading.Thread(
+        target=save, args=("first passkey",), name="first")
+    second = threading.Thread(target=save, args=("second passkey",))
     first.start()
     assert first_wrote.wait(5)
     second.start()

@@ -32,11 +32,16 @@
       "block_id": "encryption_key_input",
       "element": {
           "type": "plain_text_input",
-          "action_id": "encryption-action"
+          "action_id": "encryption-action",
+          "max_length": 256
       },
       "label": {
         "type": "plain_text",
         "text": "Passkey"
+      },
+      "hint": {
+        "type": "plain_text",
+        "text": "Use at least 12 characters. A few random words work well."
       }
     },
     {

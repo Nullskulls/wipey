@@ -19,7 +19,8 @@
       "block_id": "setup_passkey_input",
       "element": {
         "type": "plain_text_input",
-        "action_id": "setup-passkey-action"
+        "action_id": "setup-passkey-action",
+        "max_length": 256
       },
       "label": {
         "type": "plain_text",
@@ -27,7 +28,7 @@
       },
       "hint": {
         "type": "plain_text",
-        "text": "Your token is stored encrypted with this passkey. Wipey keeps the passkey in memory only, so you'll enter it again after Wipey restarts."
+        "text": "Use at least 12 characters. A few random words work well. Your token is stored encrypted with this passkey. Wipey keeps the passkey in memory only, so you'll enter it again after Wipey restarts."
       }
     }
   ]

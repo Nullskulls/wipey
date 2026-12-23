@@ -384,7 +384,7 @@ def test_setup_cannot_replace_a_registered_users_passkey(wipey):
     _sign_up()
     main.passkeys.clear()
 
-    ack = _setup(passkey="new passkey")
+    ack = _setup(passkey="another passkey")
 
     assert ack["response_action"] == "errors"
     assert USER not in main.passkeys

@@ -24,6 +24,8 @@ Wipey deletes your messages, `/me` messages, and file shares. It leaves Slack's 
 2. Wipey encrypts the token with your passkey (scrypt + Fernet) as soon as it gets it, and stores only the ciphertext. A pasted token is checked with `auth.test` first.
 3. The passkey lives only in Wipey's memory. After Wipey restarts, the Home tab asks for your passkey again, never your token.
 
+Anyone with a copy of Wipey's database can try passkeys against it offline, so a new passkey must be 12 to 256 characters, not one of about 46,000 common passwords (see `source/data/README.md`), and not your Slack ID or username. Wipey checks this wherever you choose a passkey: setup, **Choose another passkey**, and the token forms. Passkeys chosen before these rules still unlock Wipey; it then suggests changing yours, which **Replace your token** or setting Wipey up again does.
+
 Wipey deletes the messages of whoever owns the token.
 
 ## Disconnecting

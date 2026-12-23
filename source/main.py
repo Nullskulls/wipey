@@ -17,6 +17,7 @@ from jobs import NO_PASSKEY
 from jobs import USED
 from jobs import WipeJobs
 from oauth import SlackOAuth
+from passkeys import passkey_problem
 
 load_dotenv()
 
@@ -89,6 +90,13 @@ DISCONNECTED_DURING_SAVE = ("Wipey was disconnected while it checked your "
 
 LOCKED_RESULT = ("Your token may still work wherever it came from. "
                  f"{BY_HAND}")
+
+# Passkeys chosen before Wipey had rules keep working; this only
+# suggests changing them.
+WEAK_PASSKEY = ("Your passkey still works, but it's easier to guess than "
+                "Wipey now allows. To change it, submit your token with a "
+                "new passkey under Replace your token, or disconnect and "
+                "set up Wipey again.")
 
 # Errors meaning the token itself no longer works. Policy errors such
 # as ekm_access_denied or two_factor_setup_required leave it alive.
@@ -531,6 +539,10 @@ def handle_setup(ack, body):
                 "setup_passkey_input": "Wipey is already set up. Enter "
                                        "your passkey on its Home tab."})
             return
+        if error := passkey_problem(passkey, body["user"]):
+            ack(response_action="errors",
+                errors={"setup_passkey_input": error})
+            return
         passkeys[user_id] = passkey
 
     ack(response_action="update",
@@ -565,6 +577,11 @@ def handle_submit(ack, body):
     token = (token or "").strip()
     if not token or not passkey:
         _show_status(user_id, "Enter both your token and a passkey.")
+        return
+
+    # The Home tab can't show errors on an input, as a modal can.
+    if error := passkey_problem(passkey, body["user"]):
+        _show_status(user_id, f"*Passkey:* {error}")
         return
 
     if error := _check_token(token):
@@ -609,6 +626,8 @@ def handle_passkey(ack, body):
                     encrypted_token=user.encrypted_token)
                 passkeys[user_id] = passkey
                 status = "Unlocked."
+                if passkey_problem(passkey, body["user"]):
+                    status += f" {WEAK_PASSKEY}"
             except InvalidToken:
                 status = "Wrong passkey. Try again."
 
