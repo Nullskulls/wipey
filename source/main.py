@@ -353,14 +353,19 @@ def handle_submit(ack, body):
         _show_submit_status(user_id, error)
         return
 
-    encrypted_token = encrypter.encrypt_token(
-        passkey=passkey,
-        token=token)
+    try:
+        encrypted_token = encrypter.encrypt_token(
+            passkey=passkey,
+            token=token)
 
-    with _user_lock(user_id):
-        _store_token(user_id, encrypted_token)
-        passkeys[user_id] = passkey
-    _render_home(user_id, "Token saved.")
+        with _user_lock(user_id):
+            _store_token(user_id, encrypted_token)
+            passkeys[user_id] = passkey
+    except Exception:
+        _show_submit_status(user_id, "Couldn't save your token. Try again.")
+        # handle_errors logs the error type.
+        raise
+    _show_submit_status(user_id, "Token saved.")
 
 
 @app.action("submit_passkey")
