@@ -550,6 +550,8 @@ def handle_submit(ack, body):
     ack()
 
     user_id = body["user"]["id"]
+    # Read before anything talks to Slack outside the lock.
+    removed = removals.get(user_id, 0)
     # Pressing again for the same result publishes the same view, so
     # every press first shows this.
     _show_status(user_id, "Checking your token…")
@@ -565,8 +567,6 @@ def handle_submit(ack, body):
         _show_status(user_id, "Enter both your token and a passkey.")
         return
 
-    # Read before the check, which talks to Slack outside the lock.
-    removed = removals.get(user_id, 0)
     if error := _check_token(token):
         _show_status(user_id, error)
         return

@@ -946,3 +946,18 @@ def test_a_token_checked_during_a_disconnect_isnt_saved(
 
     assert _is_gone()
     assert _status(wipey.views[-1]) == main.DISCONNECTED_DURING_SAVE
+
+
+def test_a_disconnect_while_checking_is_shown_isnt_missed(
+        wipey, monkeypatch):
+    _sign_up()
+    modal = _open()
+    hooked = _publish_hook(
+        monkeypatch, wipey, "Checking your token",
+        lambda: _submit(modal, revoke=False))
+
+    _sign_up(passkey="new")
+    hooked[0].join(5)
+
+    assert _is_gone()
+    assert _status(wipey.views[-1]) == main.DISCONNECTED_DURING_SAVE
