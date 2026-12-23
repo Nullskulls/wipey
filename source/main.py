@@ -83,8 +83,17 @@ BY_HAND = ("To revoke it yourself, open Tools & settings > Manage apps in "
 LOCKED = ("Wipey is locked, so it can't revoke your token in Slack. "
           f"{BY_HAND}")
 
-# auth.revoke errors meaning the token already doesn't work.
-DEAD_TOKEN_ERRORS = {"token_revoked", "invalid_auth"}
+DISCONNECTED_DURING_SAVE = ("Wipey was disconnected while it checked your "
+                            "token, so it saved nothing. Submit the token "
+                            "again to set Wipey up.")
+
+LOCKED_RESULT = ("Your token may still work wherever it came from. "
+                 f"{BY_HAND}")
+
+# Errors meaning the token itself no longer works. Policy errors such
+# as ekm_access_denied or two_factor_setup_required leave it alive.
+DEAD_TOKEN_ERRORS = {"token_revoked", "invalid_auth", "account_inactive",
+                     "token_expired"}
 
 REVOKED = ("Slack revoked your token and it no longer works, so Wipey "
            "deleted it. Set up Wipey again to keep using it.")
@@ -121,8 +130,14 @@ user_locks = {}
 user_locks_lock = threading.Lock()
 
 # Slack user ID -> (ID, offers revoke) of the user's latest unanswered
-# disconnect confirmation, guarded by the user's lock.
+# disconnect confirmation. Its own lock, which nobody holds across a
+# Slack call, lets the Disconnect modal open within its trigger's 3 s.
 disconnects = {}
+disconnects_lock = threading.Lock()
+
+# Slack user ID -> how many times Wipey deleted their token, so a save
+# can tell the user disconnected while it checked the token.
+removals = {}
 
 
 def _user_lock(user_id):
@@ -240,7 +255,7 @@ def _token_is_dead(token):
     try:
         WebClient(token=token).auth_test()
     except SlackApiError as e:
-        if e.response["error"] in AUTH_ERRORS:
+        if e.response["error"] in DEAD_TOKEN_ERRORS:
             return True
         logger.error(f"Error checking token: {e.response['error']}")
     except Exception as e:
@@ -270,8 +285,10 @@ def _disconnect(user_id, revoke=False, if_dead=False):
         if if_dead and token and not _token_is_dead(token):
             return None
         db.methods.delete_user(user_id)
+        removals[user_id] = removals.get(user_id, 0) + 1
         passkeys.pop(user_id, None)
-        disconnects.pop(user_id, None)
+        with disconnects_lock:
+            disconnects.pop(user_id, None)
         oauth.forget(user_id)
         # Inside the lock, so a wipe that finds no token sees it stopped.
         job = wipes.end(user_id)
@@ -303,8 +320,8 @@ def _ask_disconnect(user_id):
     """Returns a new confirmation ID for user_id, which replaces any
     older one, and whether it offers to revoke the token."""
     confirm_id = secrets.token_urlsafe(8)
-    with _user_lock(user_id):
-        can_revoke = user_id in passkeys
+    can_revoke = user_id in passkeys
+    with disconnects_lock:
         disconnects[user_id] = (confirm_id, can_revoke)
     return confirm_id, can_revoke
 
@@ -312,7 +329,7 @@ def _ask_disconnect(user_id):
 def _confirm_disconnect(user_id, confirm_id, state):
     """Uses up the confirmation and disconnects; returns what to tell
     the user, or None if the confirmation was used or replaced."""
-    with _user_lock(user_id):
+    with disconnects_lock:
         pending = disconnects.get(user_id)
         if pending is None or pending[0] != confirm_id:
             return None
@@ -329,20 +346,24 @@ def _confirm_disconnect(user_id, confirm_id, state):
             user_id, revoke=pending[1] and _wants_revoke(state))
     except Exception:
         # The same button can try again.
-        with _user_lock(user_id):
+        with disconnects_lock:
             disconnects.setdefault(user_id, pending)
         _show_status(user_id, "Couldn't disconnect Wipey. Try again.")
         # handle_errors logs the error type.
         raise
-    # None after another disconnect got there first.
-    status = status or NOT_CONNECTED
+    if status is None:
+        # Another disconnect got there first.
+        status = NOT_CONNECTED
+    elif not pending[1]:
+        status += f" {LOCKED_RESULT}"
     _show_status(user_id, status)
     return status
 
 
 def _wants_revoke(state):
     # The box starts ticked, and Slack may leave out one nobody touched.
-    revoke = (state["values"].get("disconnect_revoke_input", {})
+    # Only asked when the confirmation offered the box.
+    revoke = (state.get("values", {}).get("disconnect_revoke_input", {})
               .get("disconnect-revoke-action"))
     return revoke is None or bool(revoke["selected_options"])
 
@@ -544,6 +565,8 @@ def handle_submit(ack, body):
         _show_status(user_id, "Enter both your token and a passkey.")
         return
 
+    # Read before the check, which talks to Slack outside the lock.
+    removed = removals.get(user_id, 0)
     if error := _check_token(token):
         _show_status(user_id, error)
         return
@@ -554,13 +577,17 @@ def handle_submit(ack, body):
             token=token)
 
         with _user_lock(user_id):
-            _store_token(user_id, encrypted_token)
-            passkeys[user_id] = passkey
+            if removals.get(user_id, 0) != removed:
+                status = DISCONNECTED_DURING_SAVE
+            else:
+                _store_token(user_id, encrypted_token)
+                passkeys[user_id] = passkey
+                status = "Token saved."
     except Exception:
         _show_status(user_id, "Couldn't save your token. Try again.")
         # handle_errors logs the error type.
         raise
-    _show_status(user_id, "Token saved.")
+    _show_status(user_id, status)
 
 
 @app.action("submit_passkey")
@@ -615,7 +642,8 @@ def confirm_disconnect(ack, body, respond):
     ack()
 
     if status := _confirm_disconnect(
-            body["user"]["id"], body["actions"][0]["value"], body["state"]):
+            body["user"]["id"], body["actions"][0]["value"],
+            body.get("state", {})):
         respond(text=status, replace_original=True)
     else:
         # A new message, so a second click leaves the first's result.
@@ -627,7 +655,7 @@ def cancel_disconnect(ack, body, respond):
     ack()
 
     user_id = body["user"]["id"]
-    with _user_lock(user_id):
+    with disconnects_lock:
         pending = disconnects.get(user_id)
         current = (pending is not None
                    and pending[0] == body["actions"][0]["value"])

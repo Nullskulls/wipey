@@ -243,7 +243,13 @@ def test_home_tab_offers_to_revoke_only_when_unlocked(
     _confirm(_button(command, "disconnect_confirm"), state={"values": {}})
     assert _is_gone()
     assert revoked == ([TOKEN] if unlocked else [])
-    assert NOT_REVOKED not in _texts(wipey.views[-1])
+    status = _status(wipey.views[-1])
+    assert NOT_REVOKED not in status
+    if unlocked:
+        assert status == f"{DISCONNECTED} {REVOKED}"
+    else:
+        assert status.startswith(f"{DISCONNECTED} Your token may still work")
+        assert BY_HAND in status
 
 
 @pytest.mark.parametrize("cached", [None, "wrong horse"])
@@ -662,11 +668,12 @@ def _revoke_event(oauth_users, bot_users=()):
     })
 
 
+@pytest.mark.parametrize("error", [
+    "token_revoked", "invalid_auth", "account_inactive", "token_expired"])
 def test_a_dead_token_slack_reports_revoked_is_deleted(
-        wipey, monkeypatch, revoked):
+        wipey, monkeypatch, revoked, error):
     _sign_up()
-    monkeypatch.setattr(
-        wipey.slack, "auth_test", _raise(slack_error("token_revoked")))
+    monkeypatch.setattr(wipey.slack, "auth_test", _raise(slack_error(error)))
 
     main.app.dispatch(_revoke_event([USER], bot_users=["UBOT"]))
     _wait_for(lambda: main.REVOKED in _texts(wipey.views[-1]))
@@ -676,10 +683,12 @@ def test_a_dead_token_slack_reports_revoked_is_deleted(
     assert revoked == []
 
 
-@pytest.mark.parametrize("auth_test", [
-    None, _raise(TimeoutError("timed out"))])
+@pytest.mark.parametrize("auth_test, logged", [
+    (None, None), (_raise(TimeoutError("timed out")), "TimeoutError"),
+    *[(_raise(slack_error(error)), error) for error in (
+        "ekm_access_denied", "two_factor_setup_required", "accesslimited")]])
 def test_a_token_that_still_works_or_cant_be_checked_is_kept(
-        wipey, monkeypatch, caplog, revoked, auth_test):
+        wipey, monkeypatch, caplog, revoked, auth_test, logged):
     # A pasted token from the user's own app, whose Connect with Slack
     # token was revoked.
     _sign_up()
@@ -694,8 +703,8 @@ def test_a_token_that_still_works_or_cant_be_checked_is_kept(
     assert main.encrypter.decrypt_token(PASSKEY, stored) == TOKEN
     assert len(wipey.views) == views
     assert revoked == []
-    if auth_test:
-        assert "Error checking token: TimeoutError" in caplog.text
+    if logged:
+        assert f"Error checking token: {logged}" in caplog.text
 
 
 def test_a_locked_users_token_is_removed_with_a_truthful_message(
@@ -764,3 +773,176 @@ def test_the_revoke_event_after_a_disconnect_keeps_its_status(
 
     assert len(wipey.views) == views
     assert REVOKED in _texts(wipey.views[-1])
+
+
+def test_a_locked_confirmation_needs_no_state_and_never_revokes(
+        wipey, revoked):
+    _sign_up()
+    main.passkeys.clear()
+    confirm_id = _button(_ask(), "disconnect_confirm")
+    # Unlocked after the confirmation went out without the box.
+    main.passkeys[USER] = PASSKEY
+
+    respond = Recorder()
+    main.confirm_disconnect(ack=lambda: None, respond=respond, body={
+        "user": {"id": USER}, "response_url": CLICK,
+        "actions": [{"value": confirm_id}]})
+
+    assert _is_gone()
+    assert revoked == []
+    assert BY_HAND in respond.last["text"]
+
+
+def test_the_modal_opens_while_the_user_lock_is_held(wipey):
+    _sign_up()
+    modals = []
+    opening = threading.Thread(target=lambda: modals.append(_open()))
+
+    with main._user_lock(USER):
+        opening.start()
+        opening.join(1)
+        assert modals, "views_open waited for the user's lock"
+
+
+def test_cancel_with_an_old_id_keeps_the_newer_confirmation(
+        wipey, revoked):
+    _sign_up()
+    old = _button(_ask(), "disconnect_confirm")
+    new = _button(_ask(), "disconnect_confirm")
+
+    cancelled = _cancel(old)
+    respond = _confirm(new)
+
+    assert cancelled.last == {"text": main.STALE_DISCONNECT,
+                              "replace_original": False}
+    assert respond.last["text"] == f"{DISCONNECTED} {REVOKED}"
+    assert _is_gone()
+
+
+def test_a_revoke_event_uses_up_open_confirmations(wipey):
+    _sign_up()
+    main.passkeys.clear()
+    old = _button(_ask(), "disconnect_confirm")
+    main.tokens_revoked(event={"tokens": {"oauth": [USER]}})
+    _sign_up()
+
+    respond = _confirm(old, revoke=False)
+
+    assert respond.last == {"text": main.STALE_DISCONNECT,
+                            "replace_original": False}
+    assert main.passkeys == {USER: PASSKEY}
+    assert db.methods.get_user(USER) is not None
+
+
+def test_a_wipe_stopped_while_finding_messages_counts_as_stopped(
+        wipey, monkeypatch):
+    _sign_up()
+    fetching = threading.Event()
+    real_history = wipey.slack.conversations_history
+
+    def history(**kwargs):
+        fetching.set()
+        assert main.wipes._jobs[USER].stop.wait(5)
+        return real_history(**kwargs)
+
+    monkeypatch.setattr(wipey.slack, "conversations_history", history)
+    job = _start("all")
+    assert fetching.wait(5)
+
+    respond = _disconnect(revoke=False)
+
+    assert _finish(job) == "Stopped. Nothing was deleted."
+    assert respond.last["text"] == f"{DISCONNECTED} {STOPPED}"
+    assert wipey.slack.deleted == []
+
+
+def _publish_hook(monkeypatch, wipey, marker, during):
+    """Runs during() in a thread when a view holding marker is first
+    published, and publishes it once during() ends or a second passes.
+    Returns a list that then holds the thread.
+    """
+    hooked = []
+
+    def publish(user_id, view):
+        if not hooked and marker in _texts(view):
+            other = threading.Thread(target=during)
+            hooked.append(other)
+            other.start()
+            other.join(1)
+        wipey.views.append(view)
+
+    monkeypatch.setattr(
+        main.render_template.client, "views_publish", publish)
+    return hooked
+
+
+def test_connected_cant_land_between_its_check_and_a_disconnect(
+        wipey, monkeypatch):
+    _sign_up()
+    modal = _open()
+    # Without the lock the whole disconnect fits between the check that
+    # the user is still set up and the Connected publish.
+    hooked = _publish_hook(
+        monkeypatch, wipey, oauth.CONNECTED_HOME,
+        lambda: _submit(modal, revoke=False))
+
+    _reconnect(monkeypatch)
+    hooked[0].join(5)
+
+    assert _is_gone()
+    assert _status(wipey.views[-1]) == DISCONNECTED
+
+
+def test_a_first_connect_lands_after_nothing_to_disconnect(
+        wipey, monkeypatch):
+    # Halfway through Connect with Slack, with an old Disconnect modal.
+    main.passkeys[USER] = PASSKEY
+    modal = _open()
+    url = main.oauth.start(USER)
+    state = url.split("state=")[1].split("&")[0]
+
+    class Client:
+        def oauth_v2_access(self, **kwargs):
+            return {"ok": True, "team": {"id": "T1"},
+                    "authed_user": {"id": USER, "access_token": TOKEN}}
+
+    monkeypatch.setattr(oauth, "WebClient", Client)
+    # Without the lock the connect finishes between the check and the
+    # publish, and "nothing to disconnect" covers "Connected".
+    hooked = _publish_hook(
+        monkeypatch, wipey, main.NOT_CONNECTED,
+        lambda: main.oauth.finish(
+            f"/slack/oauth_redirect?state={state}&code=c"))
+
+    _submit(modal)
+    hooked[0].join(5)
+
+    assert db.methods.get_user(USER) is not None
+    assert _status(wipey.views[-1]) == oauth.CONNECTED_HOME
+
+
+def test_a_token_checked_during_a_disconnect_isnt_saved(
+        wipey, monkeypatch):
+    _sign_up()
+    modal = _open()
+    checking = threading.Event()
+    disconnected = threading.Event()
+    real_auth_test = wipey.slack.auth_test
+
+    def auth_test():
+        checking.set()
+        assert disconnected.wait(5)
+        return real_auth_test()
+
+    monkeypatch.setattr(wipey.slack, "auth_test", auth_test)
+    replacing = threading.Thread(
+        target=_sign_up, kwargs={"passkey": "new"})
+    replacing.start()
+    assert checking.wait(5)
+
+    _submit(modal, revoke=False)
+    disconnected.set()
+    replacing.join(5)
+
+    assert _is_gone()
+    assert _status(wipey.views[-1]) == main.DISCONNECTED_DURING_SAVE
