@@ -92,11 +92,12 @@ LOCKED_RESULT = ("Your token may still work wherever it came from. "
                  f"{BY_HAND}")
 
 # Passkeys chosen before Wipey had rules keep working; this only
-# suggests changing them.
-WEAK_PASSKEY = ("Your passkey still works, but it's easier to guess than "
-                "Wipey now allows. To change it, submit your token with a "
-                "new passkey under Replace your token, or disconnect and "
-                "set up Wipey again.")
+# suggests changing them. Wipey doesn't record where a token came from,
+# so it names both ways.
+WEAK_PASSKEY = ("Your passkey doesn't meet Wipey's current passkey rules. "
+                "To change it, submit a token you pasted again with a new "
+                "passkey under Replace your token. If you connected with "
+                "Slack, disconnect and set up Wipey again.")
 
 # Errors meaning the token itself no longer works. Policy errors such
 # as ekm_access_denied or two_factor_setup_required leave it alive.

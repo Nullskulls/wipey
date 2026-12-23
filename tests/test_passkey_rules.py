@@ -3,10 +3,14 @@ import string
 import threading
 import time
 from types import SimpleNamespace
+from urllib.parse import parse_qs
+from urllib.parse import urlencode
+from urllib.parse import urlparse
 
 import pytest
 from zxcvbn import matching
 
+import oauth
 from conftest import PASSKEY
 from conftest import TOKEN
 from conftest import USER
@@ -258,7 +262,7 @@ def _sign_up_before_rules(passkey):
 
 
 @pytest.mark.parametrize("passkey", [
-    "hunter2", "password1234", "x" * 300])
+    "hunter2", "password1234", "x" * 300, "wipeywipey2026"])
 def test_unlock_accepts_old_weak_passkeys_and_suggests_a_new_one(
         wipey, passkey):
     _sign_up_before_rules(passkey)
@@ -335,3 +339,27 @@ def test_unlock_uses_the_passkey_exactly_as_typed(wipey):
     assert _status(wipey.views[-1]) == "Wrong passkey. Try again."
     _enter_passkey(" hunter2 ")
     assert main.passkeys == {USER: " hunter2 "}
+
+
+def test_connecting_with_slack_still_saves_for_an_old_weak_passkey(
+        wipey, monkeypatch):
+    _sign_up_before_rules("hunter2")
+    _enter_passkey("hunter2")
+    url = next(
+        element["url"] for block in wipey.views[-1]["blocks"]
+        if block["type"] == "actions" for element in block["elements"]
+        if element["action_id"] == "connect_slack")
+    state = parse_qs(urlparse(url).query)["state"][0]
+
+    class Client:
+        def oauth_v2_access(self, **kwargs):
+            return {"ok": True, "team": {"id": "T1"}, "authed_user": {
+                "id": USER, "access_token": "xoxp-new"}}
+
+    monkeypatch.setattr(oauth, "WebClient", Client)
+    assert main.oauth.finish(
+        "/slack/oauth_redirect?" + urlencode(
+            {"state": state, "code": "c"})) == oauth.CONNECTED
+
+    stored = db.methods.get_user(USER).encrypted_token
+    assert main.encrypter.decrypt_token("hunter2", stored) == "xoxp-new"
