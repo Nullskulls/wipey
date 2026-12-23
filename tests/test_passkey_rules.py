@@ -1,3 +1,5 @@
+import random
+import string
 from types import SimpleNamespace
 
 import pytest
@@ -19,6 +21,9 @@ COMMON = "That's a common password. Pick something less guessable."
 OWN_NAME = ("That's your Slack ID or username. Pick something less "
             "guessable.")
 HINT = "Use at least 12 characters. A few random words work well."
+# A random passkey at the cap, the same on every run.
+AT_CAP = "".join(random.Random(0).choices(
+    string.ascii_letters + string.digits, k=256))
 SLACK_USER = {"id": USER, "username": "jordan.mcallister",
               "name": "jmcallister.design"}
 
@@ -30,9 +35,10 @@ SLACK_USER = {"id": USER, "username": "jordan.mcallister",
     ("  kettle-rive  ", SHORT),
     ("", SHORT),
     (None, SHORT),
-    # 256 characters of words, then one more.
-    (("kettle river " * 20)[:256], None),
-    (("kettle river " * 20)[:257], LONG),
+    (AT_CAP, None),
+    (AT_CAP + "x", LONG),
+    # The cap counts the passkey as typed, padding included.
+    (AT_CAP + " ", LONG),
     # From the bundled list, which holds them lowercased.
     ("password1234", COMMON),
     ("  PassWord1234 ", COMMON),
@@ -225,3 +231,29 @@ def test_unlock_input_has_no_cap(wipey):
 
     block = _passkey_input(wipey.views[-1], "passkey_input")
     assert "max_length" not in block["element"]
+
+
+PADDED = "  kettle-river "
+
+
+def test_setup_keeps_the_passkey_exactly_as_typed(wipey):
+    _choose(PADDED)
+
+    assert main.passkeys == {USER: PADDED}
+
+
+def test_paste_keeps_the_passkey_exactly_as_typed(wipey):
+    _paste(PADDED)
+
+    stored = db.methods.get_user(USER).encrypted_token
+    assert main.encrypter.decrypt_token(PADDED, stored) == TOKEN
+    assert main.passkeys == {USER: PADDED}
+
+
+def test_unlock_uses_the_passkey_exactly_as_typed(wipey):
+    _sign_up_before_rules(" hunter2 ")
+
+    _enter_passkey("hunter2")
+    assert _status(wipey.views[-1]) == "Wrong passkey. Try again."
+    _enter_passkey(" hunter2 ")
+    assert main.passkeys == {USER: " hunter2 "}
