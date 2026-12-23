@@ -135,6 +135,20 @@ def test_variants_of_the_handle_are_refused(passkey, problem):
     assert passkey_problem(passkey, ZERROUKI) == problem
 
 
+@pytest.mark.parametrize("passkey, problem", [
+    # Weak passkeys typed again until the scored start looked strong.
+    ("Mohamed1995Mohamed1995Mohamed1995", GUESSABLE),
+    ("Summer2026!!Summer2026!!Summer2026!!", GUESSABLE),
+    ("Summer2026!! Summer2026!! Summer2026!!", GUESSABLE),
+    ("Admin@123456-Admin@123456-Admin@123456", GUESSABLE),
+    ("Admin@123456Admin@123456Admin@123456x", GUESSABLE),
+    # A strong passkey stays strong when repeated.
+    ("marble kettle river lamp marble kettle river lamp", None),
+])
+def test_repeats_are_scored_once(passkey, problem):
+    assert passkey_problem(passkey, SLACK_USER) == problem
+
+
 def test_slack_id_is_refused_when_long_enough():
     # Enterprise Grid user IDs start with W and can reach 12 characters.
     assert passkey_problem(

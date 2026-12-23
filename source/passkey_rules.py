@@ -18,8 +18,9 @@ MIN_SCORE = 4
 # look-alike symbols, such as @ for a or 1 for l, it has to try:
 # crafted 72-character passkeys take about 2 s. It scores at most the
 # first 32 characters, stopping before a 13th distinct look-alike
-# symbol, which keeps the worst case found near 0.1 s. That start is
-# at least 12 characters and must reach MIN_SCORE on its own.
+# symbol. That start is at least 12 characters and must reach
+# MIN_SCORE on its own. With the repeat-collapsed copy also scored, the
+# worst case found is about 0.2 s.
 SCORED_LENGTH = 32
 SCORED_LOOK_ALIKES = 12
 LOOK_ALIKES = frozenset(
@@ -35,6 +36,10 @@ COMMON = frozenset(
 # names; Slack sends only these and team_id.
 NAME_KEYS = ("id", "username", "name")
 NOT_NAME_PART = re.compile(r"[\W_]+")
+# A chunk of 4 or more characters typed again, with separators or not.
+# Scoring only the start would miss Summer2026!! typed three times, so
+# a copy with each repeat collapsed to one is scored too.
+REPEATS = re.compile(r"(.{4,}?)(?:[\W_]*\1)+")
 
 # The joiners some scripts and emoji sequences need. Every other
 # control or format character is invisible, as are these fillers.
@@ -121,8 +126,10 @@ def passkey_problem(passkey, user):
         _checking.add(user["id"])
     try:
         with _score_lock:
-            score = zxcvbn(_scored(trimmed), user_inputs=[
-                *names, *parts, "wipey", "slack"])["score"]
+            score = min(
+                zxcvbn(_scored(text), user_inputs=[
+                    *names, *parts, "wipey", "slack"])["score"]
+                for text in {trimmed, REPEATS.sub(r"\1", trimmed)})
     finally:
         with _checking_lock:
             _checking.discard(user["id"])
