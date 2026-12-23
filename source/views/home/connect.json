@@ -1,0 +1,42 @@
+[
+  {
+    "type": "section",
+    "text": {
+      "type": "mrkdwn",
+      "text": "*Connect your Slack account*\nYour passkey is set. Connect Wipey to your account to finish setup."
+    }
+  },
+  {
+    "type": "actions",
+    "elements": [
+      {
+        "type": "button",
+        "style": "primary",
+        "text": {
+          "type": "plain_text",
+          "text": "Connect with Slack"
+        },
+        "url": "$url",
+        "action_id": "connect_slack"
+      },
+      {
+        "type": "button",
+        "text": {
+          "type": "plain_text",
+          "text": "Choose another passkey"
+        },
+        "value": "open_setup",
+        "action_id": "open_setup"
+      }
+    ]
+  },
+  {
+    "type": "context",
+    "elements": [
+      {
+        "type": "mrkdwn",
+        "text": "If your workspace blocks apps, paste a user token from your own Slack app below instead."
+      }
+    ]
+  }
+]

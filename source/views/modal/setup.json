@@ -1,0 +1,34 @@
+{
+  "type": "modal",
+  "callback_id": "wipey_setup",
+  "title": {
+    "type": "plain_text",
+    "text": "Set up Wipey"
+  },
+  "submit": {
+    "type": "plain_text",
+    "text": "Continue"
+  },
+  "close": {
+    "type": "plain_text",
+    "text": "Cancel"
+  },
+  "blocks": [
+    {
+      "type": "input",
+      "block_id": "setup_passkey_input",
+      "element": {
+        "type": "plain_text_input",
+        "action_id": "setup-passkey-action"
+      },
+      "label": {
+        "type": "plain_text",
+        "text": "Choose a passkey"
+      },
+      "hint": {
+        "type": "plain_text",
+        "text": "Your token is stored encrypted with this passkey. Wipey keeps the passkey in memory only, so you'll enter it again after Wipey restarts."
+      }
+    }
+  ]
+}
