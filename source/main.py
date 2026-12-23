@@ -17,7 +17,7 @@ from jobs import NO_PASSKEY
 from jobs import USED
 from jobs import WipeJobs
 from oauth import SlackOAuth
-from passkeys import passkey_problem
+from passkey_rules import passkey_problem
 
 load_dotenv()
 

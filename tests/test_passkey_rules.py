@@ -11,7 +11,7 @@ from conftest import _sign_up
 from conftest import _texts
 from conftest import db
 from conftest import main
-from passkeys import passkey_problem
+from passkey_rules import passkey_problem
 
 SHORT = "Use at least 12 characters."
 LONG = "Use at most 256 characters."
