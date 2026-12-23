@@ -3,7 +3,7 @@
 A Slack app that deletes your messages with a slash command:
 
 ```
-/wipey <thread_link | thread_ts | threaded_message_link | number | all | help>
+/wipey <thread_link | thread_ts | threaded_message_link | number | all | disconnect | help>
 ```
 
 | Argument | Deletes |
@@ -12,6 +12,7 @@ A Slack app that deletes your messages with a slash command:
 | a number N | Your last N messages in the current conversation. |
 | `all` | Every message of yours in the current conversation, thread replies included. |
 | a thread link, a link to any message in a thread, or a thread `ts` | Your messages in that thread. A bare `ts` means a thread in the current conversation. |
+| `disconnect` | Your saved token, from Wipey. See [Disconnecting](#disconnecting). |
 
 Every wipe asks you to confirm first. Once confirmed, the same message shows progress with **Stop** and **Refresh** buttons. Wipey deletes newest to oldest, about 50 messages a minute to stay under Slack's `chat.delete` rate limit. The Home tab always shows your last wipe's result, which matters for wipes longer than the 30 minutes Slack lets Wipey update the message.
 
@@ -24,6 +25,12 @@ Wipey deletes your messages, `/me` messages, and file shares. It leaves Slack's 
 3. The passkey lives only in Wipey's memory. After Wipey restarts, the Home tab asks for your passkey again, never your token.
 
 Wipey deletes the messages of whoever owns the token.
+
+## Disconnecting
+
+**Disconnect** on the Home tab, or `/wipey disconnect`, asks you to confirm, then deletes your saved token, forgets your passkey and any unused Connect with Slack link, and stops a running wipe after the message it is deleting. The confirmation's **Also revoke the token in Slack** box, ticked by default, also calls `auth.revoke`, which stops the token working in any app it came from. Revoking needs Wipey to be unlocked; if it is locked or the revoke fails, Wipey still deletes the token and says it couldn't revoke it.
+
+If a token Wipey got through Connect with Slack is revoked on Slack's side, such as from the workspace's app management page, Slack sends `tokens_revoked` and Wipey deletes that token on its own. Slack doesn't tell Wipey about pasted tokens, which belong to the user's own app.
 
 ## Setup
 
@@ -42,7 +49,7 @@ Run from `source/`:
 python main.py
 ```
 
-The `/wipey` slash command and interactivity must be enabled in the Wipey app's settings on api.slack.com (Socket Mode).
+The `/wipey` slash command and interactivity must be enabled in the Wipey app's settings on api.slack.com (Socket Mode). Under **Event Subscriptions > Subscribe to bot events**, add `app_home_opened` and `tokens_revoked` (`settings.event_subscriptions.bot_events` in the manifest). Neither needs a scope, so the app needn't be reinstalled.
 
 ## Connect with Slack
 

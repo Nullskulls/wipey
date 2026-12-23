@@ -91,6 +91,12 @@ class RenderTemplate:
     def wipe_setup(self):
         return self._get_view("message", "setup")
 
+    def disconnect_confirm(self):
+        return self._get_view("message", "disconnect")
+
+    def disconnect_modal(self):
+        return self._get_view("modal", "disconnect")
+
     def setup_modal(self):
         return self._get_view("modal", "setup")
 

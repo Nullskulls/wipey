@@ -30,7 +30,8 @@ SLACK_CLIENT_SECRET = os.environ.pop("SLACK_CLIENT_SECRET", None)
 SLACK_REDIRECT_URI = os.environ.get("SLACK_REDIRECT_URI")
 
 HELP = (
-    "*Usage:* `/wipey <number | all | thread_link | thread_ts | help>`\n"
+    "*Usage:* `/wipey <number | all | thread_link | thread_ts | "
+    "disconnect | help>`\n"
     "• `/wipey 20` deletes your last 20 messages in this conversation.\n"
     "• `/wipey all` deletes every message you have posted in this "
     "conversation, thread replies included.\n"
@@ -38,6 +39,8 @@ HELP = (
     "point to the thread or to any message in it.\n"
     "• `/wipey <thread_ts>` does the same for a thread in this "
     "conversation.\n"
+    "• `/wipey disconnect` deletes your token from Wipey and can revoke "
+    "it in Slack.\n"
     "Wipey asks you to confirm first, then deletes newest to oldest.")
 
 # The user token scopes in the manifest shown on the Home tab.
@@ -63,6 +66,16 @@ UNREACHABLE = "Slack couldn't be reached. Try again in a moment."
 
 NOT_USER_TOKEN = ("That's a bot or app token. Wipey needs your user "
                   "token, the one that starts with `xoxp-`.")
+
+NOT_CONNECTED = ("Wipey isn't set up for you, so there was nothing to "
+                 "disconnect.")
+
+REVOKED = ("Your token was revoked in Slack, so Wipey deleted it. Set up "
+           "Wipey again to keep using it.")
+
+# How long a disconnect waits for a stopped wipe to finish its current
+# delete: the Slack client's default timeout for one call.
+WIPE_STOP_TIMEOUT = 30
 
 app = App(
     token=SLACK_BOT_TOKEN,
@@ -164,11 +177,76 @@ def _store_token(user_id, encrypted_token):
 
 def _save_connected_token(user_id, token):
     # Every state belongs to a user whose passkey is cached, and both
-    # live in memory, so a restart loses them together.
+    # live in memory, so a restart loses them together. A disconnect
+    # drops both, but not a state Slack is already redirecting with.
     with _user_lock(user_id):
+        if (passkey := passkeys.get(user_id)) is None:
+            return False
         _store_token(user_id, encrypter.encrypt_token(
-            passkey=passkeys[user_id],
+            passkey=passkey,
             token=token))
+    return True
+
+
+def _revoke(token):
+    try:
+        return bool(WebClient(token=token).auth_revoke().get("revoked"))
+    except Exception:
+        # Not logged: some errors carry the token.
+        return False
+
+
+def _disconnect(user_id, revoke):
+    """Deletes the user's token and forgets their passkey, links, and
+    wipe; returns what to tell them, or None if they weren't set up."""
+    token = None
+    with _user_lock(user_id):
+        if not (user := db.methods.get_user(user_id)):
+            return None
+        if revoke and (passkey := passkeys.get(user_id)):
+            try:
+                token = encrypter.decrypt_token(
+                    passkey=passkey,
+                    encrypted_token=user.encrypted_token)
+            except InvalidToken:
+                pass
+        db.methods.delete_user(user_id)
+        passkeys.pop(user_id, None)
+        oauth.forget(user_id)
+        # Inside the lock, so a wipe that finds no token sees it stopped.
+        job = wipes.end(user_id)
+
+    status = "Disconnected. Wipey deleted your token and passkey."
+    if job:
+        # Outside the lock, which the wipe may be waiting for. Its last
+        # delete then can't fail on a revoked token, and its result
+        # can't replace this status on the Home tab.
+        job.done.wait(WIPE_STOP_TIMEOUT)
+        status += " Your running wipe was stopped."
+    if revoke and token and _revoke(token):
+        status += " Your token was also revoked in Slack."
+    elif revoke:
+        status += (" Wipey couldn't revoke your token in Slack, so it "
+                   "still works there.")
+    return status
+
+
+def _disconnect_and_show(user_id, revoke):
+    try:
+        status = _disconnect(user_id, revoke) or NOT_CONNECTED
+    except Exception:
+        _show_submit_status(user_id, "Couldn't disconnect Wipey. Try again.")
+        # handle_errors logs the error type.
+        raise
+    _show_submit_status(user_id, status)
+    return status
+
+
+def _wants_revoke(state):
+    # The box starts ticked, and Slack may leave out one nobody touched.
+    revoke = (state["values"].get("disconnect_revoke_input", {})
+              .get("disconnect-revoke-action"))
+    return revoke is None or bool(revoke["selected_options"])
 
 
 def _oauth_port():
@@ -219,6 +297,13 @@ def wipe_command(ack, command, respond):
 
     user_id = command["user_id"]
     text = command.get("text", "")
+
+    if text.strip().lower() == "disconnect":
+        if db.methods.get_user(user_id):
+            respond(**render_template.disconnect_confirm())
+        else:
+            respond(NOT_CONNECTED)
+        return
 
     try:
         target = parse_target(text, command["channel_id"])
@@ -391,6 +476,50 @@ def handle_passkey(ack, body):
                 status = "Wrong passkey. Try again."
 
     _render_home(user_id, status)
+
+
+@app.action("open_disconnect")
+def open_disconnect(ack, body, client):
+    ack()
+
+    client.views_open(
+        trigger_id=body["trigger_id"],
+        view=render_template.disconnect_modal())
+
+
+@app.view("wipey_disconnect")
+def handle_disconnect(ack, body):
+    ack()
+
+    _disconnect_and_show(
+        body["user"]["id"], _wants_revoke(body["view"]["state"]))
+
+
+@app.action("disconnect_confirm")
+def confirm_disconnect(ack, body, respond):
+    ack()
+
+    status = _disconnect_and_show(
+        body["user"]["id"], _wants_revoke(body["state"]))
+    respond(text=status, replace_original=True)
+
+
+@app.action("disconnect_cancel")
+def cancel_disconnect(ack, respond):
+    ack()
+
+    respond(text="Cancelled. Wipey is still set up.",
+            replace_original=True)
+
+
+@app.event("tokens_revoked")
+def tokens_revoked(event):
+    # Only tokens Wipey's own app issued, through Connect with Slack.
+    for user_id in event["tokens"].get("oauth", []):
+        # Also sent after a disconnect revokes the token, which already
+        # deleted the user and shows its own status.
+        if _disconnect(user_id, revoke=False):
+            _show_submit_status(user_id, REVOKED)
 
 
 if __name__ == "__main__":
