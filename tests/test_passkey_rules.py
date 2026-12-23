@@ -11,6 +11,7 @@ import pytest
 from zxcvbn import matching
 
 import oauth
+import passkey_rules
 from conftest import PASSKEY
 from conftest import TOKEN
 from conftest import USER
@@ -20,26 +21,31 @@ from conftest import _sign_up
 from conftest import _texts
 from conftest import db
 from conftest import main
+from passkey_rules import STILL_CHECKING
 from passkey_rules import passkey_problem
 
 SHORT = "Use at least 12 characters."
 LONG = "Use at most 256 characters."
 COMMON = "That's a common password. Pick something less guessable."
-OWN_NAME = ("That's your Slack ID or a name of yours. Pick something "
+OWN_NAME = ("That's made from your Slack ID or username. Pick something "
             "less guessable.")
-GUESSABLE = "That's too easy to guess. Try a few random words instead."
-INVISIBLE = "Remove invisible characters, such as zero-width spaces."
-HINT = "Use at least 12 characters. A few random words work well."
+GUESSABLE = "That's too easy to guess. Try four random words instead."
+BLANK = ("Use only ordinary spaces. Remove other spaces, line breaks, and "
+         "invisible characters.")
+HINT = "Use at least 12 characters. Four random words work well."
 # A random passkey at the cap, the same on every run.
 AT_CAP = "".join(random.Random(0).choices(
     string.ascii_letters + string.digits, k=256))
+# Slack sends only these fields in a payload's user.
 SLACK_USER = {"id": USER, "username": "jordan.mcallister",
-              "name": "jmcallister.design",
-              "display_name": "Jordan from Design"}
+              "name": "jmcallister.design", "team_id": "T1"}
+# The reviewer's slowest case: 2 s to score in full.
+CRAFTED = ("4a@b8c(d{e[f<g3hpassword6i9j!k1l|m7n0o$p5q+r%s2t4u@v8w(x{y[z<"
+           "a3b6c9d!e1f")
 
 
 @pytest.mark.parametrize("passkey, problem", [
-    ("kettle-river", None),
+    ("kettle-river-marble-lamp", None),
     ("kettle-rive", SHORT),
     # Padding doesn't count toward the length.
     ("  kettle-rive  ", SHORT),
@@ -57,7 +63,13 @@ SLACK_USER = {"id": USER, "username": "jordan.mcallister",
     (" JORDAN.McAllister ", OWN_NAME),
     ("JMcAllister.Design", OWN_NAME),
     ("@jordan.mcallister", OWN_NAME),
-    ("jordan from design", OWN_NAME),
+    # Name parts in any order, with any separator or none.
+    ("jordanmcallister", OWN_NAME),
+    ("McAllister.Jordan", OWN_NAME),
+    ("design jordan mcallister", OWN_NAME),
+    ("ucmd-jordan-ucmd", OWN_NAME),
+    # Separators alone are no name.
+    ("-" * 12, GUESSABLE),
     # Common words with padding, substitutions, or repeats, which the
     # list of long passwords alone missed.
     ("password123456", GUESSABLE),
@@ -66,10 +78,20 @@ SLACK_USER = {"id": USER, "username": "jordan.mcallister",
     ("wipeywipeywipey", GUESSABLE),
     ("qwertyuiop-zxcv", GUESSABLE),
     ("abcdefghijklmnopq", GUESSABLE),
-    # The user's own names and Wipey's, with padding. zxcvbn alone
-    # rates both strong.
+    # Score 3, which MIN_SCORE 4 refuses.
+    ("Admin@123456", GUESSABLE),
+    ("qwerty@2026!", GUESSABLE),
+    ("Passkey@2026", GUESSABLE),
+    ("wipey@2026!!", GUESSABLE),
+    ("mypasskey123", GUESSABLE),
+    ("Summer2026!!", GUESSABLE),
+    ("password    1234", GUESSABLE),
+    ("correct horse", GUESSABLE),
+    # The user's names and Wipey's, with padding; zxcvbn alone rates
+    # each 4.
     ("jordan.mcallister99", GUESSABLE),
-    ("wipeywipey2026", GUESSABLE),
+    ("wipeypasskey!!", GUESSABLE),
+    ("slackpasskey!!", GUESSABLE),
     # A leaked password zxcvbn alone rates strong.
     ("woodernships", COMMON),
     ("correct horse battery staple", None),
@@ -77,15 +99,40 @@ SLACK_USER = {"id": USER, "username": "jordan.mcallister",
     ("mN42Pb87yBhpDW_0wQ2ZUQ", None),
     # 6 characters, though 12 once lowercased.
     ("\u0130" * 6, SHORT),
-    ("kettle-river\u200b", INVISIBLE),
-    ("kettle\u200b-river", INVISIBLE),
-    ("\u200bkettle-rive", INVISIBLE),
-    # A strong start is enough; only it is scored.
-    (AT_CAP[:72] + "a" * 100, None),
-    ("a" * 72 + AT_CAP[:100], GUESSABLE),
+    ("kettle-river\u200b-lamp", BLANK),
+    ("kettle\u00a0river marble lamp", BLANK),
+    ("kettle\u3164river marble lamp", BLANK),
+    ("kettle river\nmarble lamp", BLANK),
+    ("kettle\triver marble lamp", BLANK),
+    # Joiners that scripts and emoji sequences need.
+    ("\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 kettle river",
+     None),
+    ("family \U0001f468\u200d\U0001f469\u200d\U0001f467 marble lamp",
+     None),
+    # Only a strong start is scored: the first 32 characters...
+    (AT_CAP[:32] + "a" * 100, None),
+    ("a" * 32 + AT_CAP[:100], GUESSABLE),
+    # ...before a 13th distinct look-alike symbol, here the $.
+    ("aaaa0123456789@!$mCtFGdaRnmZyRyH", GUESSABLE),
 ])
 def test_rules(passkey, problem):
     assert passkey_problem(passkey, SLACK_USER) == problem
+
+
+ZERROUKI = {"id": "U0123ABCD", "username": "oussama.zerrouki",
+            "name": "oussama.zerrouki", "team_id": "T1"}
+
+
+@pytest.mark.parametrize("passkey, problem", [
+    ("oussamazerrouki", OWN_NAME),
+    ("zerrouki.oussama", OWN_NAME),
+    ("zerrouki2026", GUESSABLE),
+    ("Zerrouki123!", GUESSABLE),
+    # Rated 4 unless zxcvbn knows the joined form.
+    ("oussamazerrouki.2026!", GUESSABLE),
+])
+def test_variants_of_the_handle_are_refused(passkey, problem):
+    assert passkey_problem(passkey, ZERROUKI) == problem
 
 
 def test_slack_id_is_refused_when_long_enough():
@@ -94,15 +141,85 @@ def test_slack_id_is_refused_when_long_enough():
         "w0123456789ab", {"id": "W0123456789AB"}) == OWN_NAME
 
 
-def test_names_slack_sends_with_an_at_sign_match_without_it():
-    assert passkey_problem(
-        "kettle-river-x", {"id": USER, "display_name": "@kettle-river-x"}
-    ) == OWN_NAME
+def test_names_are_matched_without_padding_or_an_at_sign():
+    assert passkey_problem("oussamazerrouki", {
+        "id": USER, "username": " @oussama.zerrouki "}) == OWN_NAME
 
 
 def test_missing_username_and_name_are_ignored():
     assert passkey_problem(
-        "kettle-river", {"id": USER, "username": None}) is None
+        "kettle-river-marble-lamp", {"id": USER, "username": None}) is None
+
+
+def test_the_slowest_known_passkey_is_scored_quickly():
+    # About 0.02 s here, and 2 s if scored in full.
+    started = time.perf_counter()
+    passkey_problem(CRAFTED, SLACK_USER)
+    assert time.perf_counter() - started < 1
+
+
+def _hold_scoring(monkeypatch):
+    """Holds the next strength check inside zxcvbn until released."""
+    inside = threading.Event()
+    release = threading.Event()
+    real_omnimatch = matching.omnimatch
+    held = []
+
+    def omnimatch(*args, **kwargs):
+        if not held:
+            held.append(True)
+            inside.set()
+            assert release.wait(5)
+        return real_omnimatch(*args, **kwargs)
+
+    monkeypatch.setattr(matching, "omnimatch", omnimatch)
+    return inside, release
+
+
+def test_a_second_check_by_the_same_user_answers_at_once(monkeypatch):
+    inside, release = _hold_scoring(monkeypatch)
+    results = []
+    first = threading.Thread(target=lambda: results.append(
+        passkey_problem("jordan.mcallister99", SLACK_USER)))
+    first.start()
+    assert inside.wait(5)
+
+    assert passkey_problem(
+        "kettle-river-marble-lamp", SLACK_USER) == STILL_CHECKING
+    release.set()
+    first.join(5)
+
+    assert results == [GUESSABLE]
+    assert passkey_problem("kettle-river-marble-lamp", SLACK_USER) is None
+
+
+def test_a_failed_check_lets_the_next_one_run(monkeypatch):
+    def fail(*args, **kwargs):
+        raise RuntimeError
+
+    monkeypatch.setattr(passkey_rules, "zxcvbn", fail)
+    with pytest.raises(RuntimeError):
+        passkey_problem("kettle-river-marble-lamp", SLACK_USER)
+    monkeypatch.undo()
+
+    assert passkey_problem("kettle-river-marble-lamp", SLACK_USER) is None
+
+
+def test_unlock_during_a_check_doesnt_call_the_passkey_weak(
+        wipey, monkeypatch):
+    # Weak only by its score, so it reaches the check.
+    _sign_up_before_rules("Summer2026!!")
+    inside, release = _hold_scoring(monkeypatch)
+    first = threading.Thread(target=passkey_problem, args=(
+        "kettle-river-marble-lamp", {"id": USER}))
+    first.start()
+    assert inside.wait(5)
+
+    _enter_passkey("Summer2026!!")
+    release.set()
+    first.join(5)
+
+    assert _status(wipey.views[-1]) == "Unlocked."
 
 
 def test_checks_at_once_score_against_their_own_names(monkeypatch):
@@ -134,7 +251,7 @@ def test_checks_at_once_score_against_their_own_names(monkeypatch):
     first = threading.Thread(name="first", target=lambda: results.update(
         first=passkey_problem("jordan.mcallister99", SLACK_USER)))
     second = threading.Thread(target=lambda: results.update(
-        second=passkey_problem("kettle-river", {"id": "UOTHER"})))
+        second=passkey_problem("kettle-river-marble-lamp", {"id": "UOTHER"})))
     first.start()
     time.sleep(0.1)
     second.start()
@@ -248,10 +365,10 @@ def test_replacing_a_token_refuses_a_weak_new_passkey(wipey):
 
 
 def test_paste_accepts_a_strong_passkey(wipey):
-    _paste("kettle-river")
+    _paste("kettle-river-marble-lamp")
 
     assert _status(wipey.views[-1]) == "Token saved."
-    assert main.passkeys == {USER: "kettle-river"}
+    assert main.passkeys == {USER: "kettle-river-marble-lamp"}
 
 
 def _sign_up_before_rules(passkey):
@@ -315,7 +432,7 @@ def test_unlock_input_has_no_cap(wipey):
     assert "max_length" not in block["element"]
 
 
-PADDED = "  kettle-river "
+PADDED = "  kettle-river-marble-lamp "
 
 
 def test_setup_keeps_the_passkey_exactly_as_typed(wipey):

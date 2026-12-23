@@ -300,7 +300,7 @@ def test_token_for_another_user_is_discarded(wipey, exchange, authed_user,
 
 def test_state_started_by_another_user_stores_nothing(wipey, exchange):
     # OTHER sends USER their own link; USER signs in at Slack.
-    state = _state(_url(_setup(passkey="their passkey", user=OTHER)[
+    state = _state(_url(_setup(passkey="their marble kettle lamp", user=OTHER)[
         "view"]))
     _setup()
 
@@ -384,7 +384,7 @@ def test_setup_cannot_replace_a_registered_users_passkey(wipey):
     _sign_up()
     main.passkeys.clear()
 
-    ack = _setup(passkey="another passkey")
+    ack = _setup(passkey="marble kettle river lamp")
 
     assert ack["response_action"] == "errors"
     assert USER not in main.passkeys

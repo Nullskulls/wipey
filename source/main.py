@@ -17,6 +17,7 @@ from jobs import NO_PASSKEY
 from jobs import USED
 from jobs import WipeJobs
 from oauth import SlackOAuth
+from passkey_rules import STILL_CHECKING
 from passkey_rules import passkey_problem
 
 load_dotenv()
@@ -95,8 +96,8 @@ LOCKED_RESULT = ("Your token may still work wherever it came from. "
 # suggests changing them. Wipey doesn't record where a token came from,
 # so it names both ways.
 WEAK_PASSKEY = ("Your passkey doesn't meet Wipey's current passkey rules. "
-                "To change it, submit a token you pasted again with a new "
-                "passkey under Replace your token. If you connected with "
+                "If you pasted your token, submit it again under Replace "
+                "your token with a new passkey. If you connected with "
                 "Slack, disconnect and set up Wipey again.")
 
 # Errors meaning the token itself no longer works. Policy errors such
@@ -627,7 +628,10 @@ def handle_passkey(ack, body):
                     encrypted_token=user.encrypted_token)
                 passkeys[user_id] = passkey
                 status = "Unlocked."
-                if passkey_problem(passkey, body["user"]):
+                # A check still running for an earlier press says
+                # nothing about this passkey.
+                if passkey_problem(passkey, body["user"]) not in (
+                        None, STILL_CHECKING):
                     status += f" {WEAK_PASSKEY}"
             except InvalidToken:
                 status = "Wrong passkey. Try again."

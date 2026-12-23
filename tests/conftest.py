@@ -134,7 +134,7 @@ with mock.patch("slack_sdk.WebClient.auth_test", return_value=BOT_AUTH):
 USER = "UCMD"
 OWNER = "UOWNER"
 TOKEN = "xoxp-secret-token"
-PASSKEY = "correct horse"
+PASSKEY = "correct horse battery staple"
 CLICK = "https://hooks.slack.com/click"
 
 
